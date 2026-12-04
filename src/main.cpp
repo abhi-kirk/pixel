@@ -1,0 +1,406 @@
+#include <M5Dial.h>
+#include <Preferences.h>
+
+#include "gfx/sprites.h"
+#include "net.h"
+
+namespace {
+
+constexpr int kPulsesPerDetent = 4;
+constexpr uint32_t kDecayMs = 60000;
+constexpr uint32_t kFocusMs = 60000;
+constexpr uint32_t kWheelMs = 2400;
+constexpr uint32_t kPetCooldownMs = 900;
+constexpr uint32_t kWeatherMs = 20UL * 60UL * 1000UL;
+
+enum Action : uint8_t { kFeed = 0, kPlay, kFocus, kLamp, kActionCount };
+
+const char* const kActionName[kActionCount] = {"Feed", "Play", "Focus", "Lamp"};
+
+LGFX_Sprite canvas;
+Preferences prefs;
+
+uint8_t hunger = 20;
+uint8_t energy = 80;
+uint8_t mood = 70;
+uint8_t bond = 10;
+uint8_t brightness = 160;
+
+bool asleep = false;
+bool soundOn = true;
+bool longPressHandled = false;
+bool focusing = false;
+
+uint8_t action = kFeed;
+long lastEncoder = 0;
+uint32_t wheelUntil = 0;
+uint32_t focusStart = 0;
+uint32_t lastDecay = 0;
+uint32_t lastPet = 0;
+uint32_t nextWeather = 0;
+int32_t lastEpoch = 0;
+bool setupHoldHandled = false;
+Sky sky = {};
+
+uint16_t arcColor(uint8_t index) {
+    switch (index) {
+        case 0: return 0xFB20;  // hunger, amber
+        case 1: return 0x3D7F;  // energy, blue
+        case 2: return 0xFDB8;  // mood, rose
+        default: return 0x3ECA;  // bond, teal
+    }
+}
+
+uint8_t clampStat(int value) {
+    if (value < 0) return 0;
+    if (value > 100) return 100;
+    return static_cast<uint8_t>(value);
+}
+
+void beep(uint16_t freq, uint32_t ms) {
+    if (soundOn && !asleep) {
+        M5Dial.Speaker.tone(freq, ms);
+    }
+}
+
+int32_t epochMinutes(const m5::rtc_datetime_t& dt) {
+    return static_cast<int32_t>(dt.date.year) * 366 * 24 * 60 +
+           static_cast<int32_t>(dt.date.month) * 31 * 24 * 60 +
+           static_cast<int32_t>(dt.date.date) * 24 * 60 +
+           static_cast<int32_t>(dt.time.hours) * 60 +
+           dt.time.minutes;
+}
+
+void saveStats() {
+    prefs.putUChar("hunger", hunger);
+    prefs.putUChar("energy", energy);
+    prefs.putUChar("mood", mood);
+    prefs.putUChar("bond", bond);
+    prefs.putUChar("bright", brightness);
+    prefs.putBool("asleep", asleep);
+    prefs.putInt("epoch", lastEpoch);
+}
+
+void applyDecay(int minutes) {
+    if (minutes <= 0) return;
+    if (minutes > 48 * 60) minutes = 48 * 60;
+    for (int i = 0; i < minutes; ++i) {
+        hunger = clampStat(hunger + 1);
+        if (asleep) {
+            energy = clampStat(energy + 1);
+        } else {
+            energy = clampStat(energy - 1);
+            if (hunger > 70) mood = clampStat(mood - 1);
+        }
+    }
+}
+
+void loadStats() {
+    hunger = prefs.getUChar("hunger", hunger);
+    energy = prefs.getUChar("energy", energy);
+    mood = prefs.getUChar("mood", mood);
+    bond = prefs.getUChar("bond", bond);
+    brightness = prefs.getUChar("bright", brightness);
+    asleep = prefs.getBool("asleep", false);
+    lastEpoch = prefs.getInt("epoch", 0);
+
+    m5::rtc_datetime_t now = M5Dial.Rtc.getDateTime();
+    if (!now.isValid() || now.date.year < 2024) {
+        m5::rtc_datetime_t set;
+        set.date.year = 2026;
+        set.date.month = 12;
+        set.date.date = 4;
+        set.date.weekDay = 5;
+        set.time.hours = 7;
+        set.time.minutes = 0;
+        set.time.seconds = 0;
+        M5Dial.Rtc.setDateTime(set);
+        now = M5Dial.Rtc.getDateTime();
+    }
+    if (now.isValid()) {
+        int32_t epoch = epochMinutes(now);
+        if (lastEpoch > 0) applyDecay(epoch - lastEpoch);
+        lastEpoch = epoch;
+    }
+}
+
+void drawArcs() {
+    const uint8_t shown[4] = {
+        static_cast<uint8_t>(100 - hunger),
+        energy,
+        mood,
+        bond,
+    };
+    for (int i = 0; i < 4; ++i) {
+        float start = -180.0f + i * 90.0f + 6.0f;
+        canvas.fillArc(120, 120, 116, 108, start, start + 78.0f, 0x18C3);
+        float sweep = shown[i] * 0.78f;
+        if (sweep > 1.0f) {
+            canvas.fillArc(120, 120, 116, 108, start, start + sweep, arcColor(i));
+        }
+    }
+}
+
+void drawLabel(const char* text) {
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(TFT_WHITE);
+    int16_t width = canvas.textWidth(text);
+    int16_t box = width + 16;
+    canvas.fillRoundRect(120 - box / 2, 8, box, 20, 8, 0x1082);
+    canvas.drawString(text, 120, 18);
+}
+
+void drawScene() {
+    // The sprite expects byte-swapped RGB565 unless this flag is set.
+    canvas.setSwapBytes(true);
+    canvas.pushImage(0, 0, kRoomW, kRoomH, kRoom565);
+    int bob = 0;
+    if (!asleep && !focusing) {
+        bob = ((millis() / 450) % 2);
+    }
+    int lean = 0;
+    if (sky.known && sky.windKmh > 25) {
+        lean = static_cast<int>((millis() / 280) % 3) - 1;
+    }
+    canvas.pushImage(kCatX + lean * 2, kCatY - bob, kCatW, kCatH, kCat565, kCatKey);
+    canvas.setSwapBytes(false);
+
+    if (skyRaining(sky)) {
+        uint32_t tick = millis() / 14;
+        for (int i = 0; i < 14; ++i) {
+            int x = (i * 37 + 18) % 200 + 20;
+            int y = (tick + i * 29) % 170 + 24;
+            canvas.drawLine(x, y, x - 2, y + 9, 0xBDF7);
+        }
+    } else if (skySnowing(sky)) {
+        uint32_t tick = millis() / 28;
+        for (int i = 0; i < 12; ++i) {
+            int x = (i * 43 + tick / 3) % 200 + 20;
+            int y = (tick + i * 31) % 170 + 24;
+            canvas.fillCircle(x, y, 1, TFT_WHITE);
+        }
+    }
+
+    if (focusing) {
+        uint32_t elapsed = millis() - focusStart;
+        uint32_t left = elapsed >= kFocusMs ? 0 : (kFocusMs - elapsed) / 1000;
+        float sweep = (1.0f - static_cast<float>(elapsed) / kFocusMs) * 360.0f;
+        if (sweep < 0) sweep = 0;
+        canvas.fillArc(120, 120, 116, 108, -90.0f, -90.0f + sweep, 0x3ECA);
+        drawLabel(String(left).c_str());
+    } else {
+        drawArcs();
+        if (asleep) {
+            drawLabel("Sleep");
+        } else if (millis() < wheelUntil) {
+            drawLabel(kActionName[action]);
+        } else if (sky.known) {
+            char temp[8];
+            snprintf(temp, sizeof(temp), "%dF", sky.tempF);
+            drawLabel(temp);
+        }
+    }
+    canvas.pushSprite(&M5Dial.Display, 0, 0);
+}
+
+void doAction() {
+    switch (action) {
+        case kFeed:
+            hunger = clampStat(hunger - 28);
+            mood = clampStat(mood + 8);
+            bond = clampStat(bond + 2);
+            beep(880, 40);
+            Serial.printf("[feed] hunger=%u mood=%u\n", hunger, mood);
+            break;
+        case kPlay:
+            mood = clampStat(mood + 16);
+            energy = clampStat(energy - 8);
+            bond = clampStat(bond + 6);
+            beep(1320, 30);
+            Serial.printf("[play] mood=%u energy=%u bond=%u\n", mood, energy, bond);
+            break;
+        case kFocus:
+            focusing = true;
+            focusStart = millis();
+            beep(660, 50);
+            Serial.println("[focus] start 60s");
+            break;
+        case kLamp:
+            if (brightness < 80) brightness = 140;
+            else if (brightness < 180) brightness = 220;
+            else brightness = 50;
+            M5Dial.Display.setBrightness(brightness);
+            beep(500, 20);
+            Serial.printf("[lamp] brightness=%u\n", brightness);
+            break;
+    }
+    wheelUntil = millis() + kWheelMs;
+    saveStats();
+}
+
+void finishFocus(bool completed) {
+    focusing = false;
+    if (completed) {
+        bond = clampStat(bond + 10);
+        mood = clampStat(mood + 12);
+        energy = clampStat(energy - 4);
+        beep(990, 60);
+        Serial.printf("[focus] done bond=%u mood=%u\n", bond, mood);
+    } else {
+        Serial.println("[focus] cancelled");
+    }
+    saveStats();
+}
+
+}  // namespace
+
+void setup() {
+    auto cfg = M5.config();
+    M5Dial.begin(cfg, true, false);
+    Serial.begin(115200);
+    delay(200);
+
+    prefs.begin("loop", false);
+    loadStats();
+
+    bool held = false;
+    uint32_t waitStart = millis();
+    while (millis() - waitStart < 700) {
+        M5Dial.update();
+        if (M5Dial.BtnA.isPressed()) held = true;
+        delay(10);
+    }
+    if (held || prefs.getBool("wifiSetup", false) || !netHasWifi()) {
+        prefs.putBool("wifiSetup", false);
+        prefs.putBool("asleep", false);
+        netPortal();
+    }
+    netLoad(&sky);
+
+    canvas.setColorDepth(16);
+    if (!canvas.createSprite(kRoomW, kRoomH)) {
+        Serial.println("[boot] sprite alloc failed");
+        return;
+    }
+
+    M5Dial.Display.setBrightness(asleep ? 16 : brightness);
+    lastEncoder = M5Dial.Encoder.read();
+    lastDecay = millis();
+    nextWeather = millis() + 2500;
+    drawScene();
+    Serial.println("[boot] Pixel is home");
+}
+
+void loop() {
+    M5Dial.update();
+    bool dirty = false;
+    uint32_t nowMs = millis();
+
+    if (nowMs - lastDecay >= kDecayMs) {
+        int steps = (nowMs - lastDecay) / kDecayMs;
+        lastDecay += steps * kDecayMs;
+        applyDecay(steps);
+        m5::rtc_datetime_t clock = M5Dial.Rtc.getDateTime();
+        if (clock.isValid()) lastEpoch = epochMinutes(clock);
+        saveStats();
+        dirty = true;
+    }
+
+    if (focusing && nowMs - focusStart >= kFocusMs) {
+        finishFocus(true);
+        dirty = true;
+    }
+
+    long raw = M5Dial.Encoder.read();
+    long delta = raw - lastEncoder;
+    if (!asleep && !focusing && abs(delta) >= kPulsesPerDetent) {
+        int steps = static_cast<int>(delta / kPulsesPerDetent);
+        lastEncoder += steps * kPulsesPerDetent;
+        int next = (static_cast<int>(action) + steps) % kActionCount;
+        if (next < 0) next += kActionCount;
+        action = static_cast<uint8_t>(next);
+        wheelUntil = nowMs + kWheelMs;
+        beep(steps > 0 ? 1480 : 1100, 12);
+        dirty = true;
+    } else if (abs(delta) >= kPulsesPerDetent) {
+        lastEncoder = raw;
+    }
+
+    if (M5Dial.BtnA.pressedFor(4000) && !setupHoldHandled) {
+        setupHoldHandled = true;
+        longPressHandled = true;
+        asleep = false;
+        prefs.putBool("asleep", false);
+        prefs.putBool("wifiSetup", true);
+        Serial.println("[wifi] hold -> setup");
+        delay(80);
+        ESP.restart();
+    }
+    if (M5Dial.BtnA.pressedFor(700) && !longPressHandled) {
+        longPressHandled = true;
+        if (focusing) finishFocus(false);
+        asleep = !asleep;
+        M5Dial.Display.setBrightness(asleep ? 16 : brightness);
+        beep(400, 40);
+        saveStats();
+        Serial.println(asleep ? "[sleep] on" : "[sleep] off");
+        dirty = true;
+    }
+    if (M5Dial.BtnA.wasReleased()) {
+        if (!longPressHandled) {
+            if (asleep) {
+                asleep = false;
+                M5Dial.Display.setBrightness(brightness);
+                saveStats();
+            } else if (focusing) {
+                finishFocus(false);
+            } else {
+                doAction();
+            }
+            dirty = true;
+        }
+        longPressHandled = false;
+    }
+
+    auto touch = M5Dial.Touch.getDetail();
+    if (touch.wasPressed() && !asleep && !focusing && nowMs - lastPet > kPetCooldownMs) {
+        int x = touch.x;
+        int y = touch.y;
+        if (x >= kCatX && x < kCatX + kCatW && y >= kCatY && y < kCatY + kCatH) {
+            lastPet = nowMs;
+            bond = clampStat(bond + 3);
+            mood = clampStat(mood + 5);
+            beep(1760, 20);
+            saveStats();
+            Serial.printf("[pet] bond=%u mood=%u\n", bond, mood);
+            dirty = true;
+        }
+    }
+
+    int bob = ((nowMs / 450) % 2);
+    static int lastBob = 0;
+    if (bob != lastBob) {
+        lastBob = bob;
+        dirty = true;
+    }
+    if (!asleep && !focusing && wheelUntil != 0 && nowMs > wheelUntil) {
+        wheelUntil = 0;
+        dirty = true;
+    }
+
+    bool skyMoves = skyRaining(sky) || skySnowing(sky) || (sky.known && sky.windKmh > 25);
+    static uint32_t lastSkyDraw = 0;
+    if (skyMoves && nowMs - lastSkyDraw > 80) {
+        lastSkyDraw = nowMs;
+        dirty = true;
+    }
+
+    if (!focusing && nowMs >= nextWeather) {
+        nextWeather = nowMs + kWeatherMs;
+        if (netFetch(&sky)) dirty = true;
+    }
+
+    if (dirty) drawScene();
+    delay(10);
+}
