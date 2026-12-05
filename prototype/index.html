@@ -64,6 +64,7 @@
     <div class="row" id="skies"></div>
     <label><input id="zones" type="checkbox"> Show touch zones</label>
     <div id="readout"></div>
+    <div id="frame"></div>
   </aside>
   <script>
     const SIZE = 240;
@@ -90,8 +91,12 @@
     let shell = null;
     let bowl = null;
     let plant = null;
-    let cat = null;
-    let tail = null;
+    let idle = null;
+    let breathIndex = 0;
+    let breathElapsed = 0;
+    let lastDraw = 0;
+    let blinkUntil = 0;
+    let nextBlink = 0;
 
     function say(line) {
       readout.innerHTML = `<strong>${ACTIONS[action]}</strong><br>${asleep ? "Sleeping" : "Awake"} · ${line}`;
@@ -134,14 +139,35 @@
       ctx.fillRect(0, 0, SIZE, SIZE);
       if (exteriors[sky]) ctx.drawImage(exteriors[sky], 0, 0, SIZE, SIZE);
       if (shell) ctx.drawImage(shell, 0, 0, SIZE, SIZE);
-      if (cat) {
-        const bob = asleep ? 0 : (Math.floor(now / (450 / speed)) % 2);
-        ctx.drawImage(cat, CAT.x, CAT.y - bob, CAT.w, CAT.h);
-      }
-      if (tail) {
-        const bob = asleep ? 0 : (Math.floor(now / (450 / speed)) % 2);
-        const sway = asleep ? 0 : Math.round(Math.sin(now / (700 / speed)) * 2);
-        ctx.drawImage(tail, CAT.x + sway, CAT.y - bob, CAT.w, CAT.h);
+      if (idle) {
+        const dt = lastDraw ? Math.min(50, now - lastDraw) : 0;
+        lastDraw = now;
+        if (!nextBlink) nextBlink = now + 3400;
+        if (asleep) {
+          breathIndex = 0;
+          breathElapsed = 0;
+        } else {
+          breathElapsed += dt * speed;
+          if (breathElapsed >= idle.frames[breathIndex].duration) {
+            breathElapsed = 0;
+            breathIndex = (breathIndex + 1) % idle.breathCount;
+          }
+          if (now >= nextBlink) {
+            blinkUntil = now + 140;
+            nextBlink = now + 2800 + Math.random() * 2200;
+          }
+        }
+        const blinking = !asleep && now < blinkUntil;
+        const frame = idle.frames[breathIndex + (blinking ? idle.breathCount : 0)];
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          idle.image,
+          frame.frame.x, frame.frame.y, frame.frame.w, frame.frame.h,
+          CAT.x, CAT.y, CAT.w, CAT.h,
+        );
+        ctx.imageSmoothingEnabled = true;
+        document.getElementById("frame").textContent =
+          asleep ? "rest" : `breath ${breathIndex}${blinking ? " · blink" : ""}`;
       }
       if (bowl) ctx.drawImage(bowl, 0, 0, SIZE, SIZE);
       if (plant) ctx.drawImage(plant, 0, 0, SIZE, SIZE);
@@ -207,16 +233,20 @@
       load("../art/layers/shell.png"),
       load("../art/layers/bowl.png"),
       load("../art/layers/plant.png"),
-      load("../art/layers/cat-body.png"),
-      load("../art/layers/tail.png"),
+      load("../art/anim/idle.png"),
+      fetch("../art/anim/idle.json").then((response) => response.json()),
     ]).then((loaded) => {
-      const shellImg = loaded.at(-5);
-      bowl = loaded.at(-4);
+      const data = loaded.at(-1);
+      const breath = data.meta.frameTags.find((tag) => tag.name === "breath");
+      idle = {
+        image: loaded.at(-2),
+        frames: data.frames,
+        breathCount: breath.to - breath.from + 1,
+      };
       plant = loaded.at(-3);
-      cat = loaded.at(-2);
-      tail = loaded.at(-1);
+      bowl = loaded.at(-4);
+      shell = loaded.at(-5);
       for (const item of loaded.slice(0, SKIES.length)) exteriors[item[0]] = item[1];
-      shell = shellImg;
     }).catch(() => say("art failed to load"));
   </script>
 </body>
