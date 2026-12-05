@@ -25,25 +25,25 @@
       cursor: crosshair;
       touch-action: none;
     }
-    aside { width: 240px; }
+    aside { width: 260px; }
     h1 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
-    p { margin: 0 0 16px; color: #c8bfb4; }
-    label { display: block; margin: 14px 0 6px; }
+    p { margin: 0 0 14px; color: #c8bfb4; }
+    label { display: block; margin: 12px 0 6px; font-size: 13px; color: #c8bfb4; }
     input[type="range"] { width: 100%; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; }
     button {
-      flex: 1;
+      flex: 1 1 30%;
       background: #2a241f;
       color: inherit;
       border: 0;
       border-radius: 10px;
-      padding: 10px 8px;
-      font: inherit;
+      padding: 8px 6px;
+      font: 14px/1.2 inherit;
       cursor: pointer;
     }
-    button:active, button.active { background: #4a3c30; }
-    #readout { margin-top: 16px; min-height: 3em; }
-    #frame { color: #c8bfb4; font-variant-numeric: tabular-nums; }
+    button:active, button.active { background: #5a4636; }
+    #readout { margin-top: 14px; min-height: 2.8em; }
+    #frame { color: #c8bfb4; font-variant-numeric: tabular-nums; font-size: 13px; }
     strong { font-weight: 600; }
   </style>
 </head>
@@ -51,35 +51,38 @@
   <canvas id="dial" width="240" height="240" aria-label="Pixel dial preview"></canvas>
   <aside>
     <h1>Pixel player</h1>
-    <p>240-pixel circle. Clicks are touch. The knob cycles the care actions.</p>
+    <p>Click the cat, bowl, plant, or window. Knob cycles care actions.</p>
     <div class="row">
       <button id="ccw" type="button">Knob left</button>
       <button id="cw" type="button">Knob right</button>
-    </div>
-    <div class="row" style="margin-top: 8px">
       <button id="press" type="button">Press</button>
-      <button id="sleep" type="button">Sleep</button>
     </div>
+    <div class="row" style="margin-top: 6px">
+      <button id="sleep" type="button">Sleep</button>
+      <button id="focus" type="button">Focus</button>
+      <button id="stretch" type="button">Stretch</button>
+    </div>
+    <label>Window weather</label>
+    <div class="row" id="skies"></div>
     <label for="speed">Speed <span id="speed-val">1.00×</span></label>
     <input id="speed" type="range" min="0.25" max="2" step="0.25" value="1">
-    <label>Window</label>
-    <div class="row" id="skies"></div>
+    <label><input id="thunder" type="checkbox"> Thunder flash</label>
     <label><input id="zones" type="checkbox"> Show touch zones</label>
     <div id="readout"></div>
-    <div id="frame"></div>
+    <div id="frame">loading clips...</div>
   </aside>
   <script>
     const SIZE = 240;
-    const CAT = { x: 34, y: 89, w: 156, h: 133 };
     const WIN = { x: 15, y: 7, w: 75, h: 80, cx: 52, cy: 47, rx: 37, ry: 40 };
     const ZONES = [
       { name: "window", x: WIN.cx, y: WIN.cy, r: 44 },
-      { name: "plant", x: 196, y: 108, r: 36 },
-      { name: "bowl", x: 34, y: 150, r: 28 },
-      { name: "cat", x: CAT.x + CAT.w / 2, y: CAT.y + CAT.h / 2, r: 54 },
+      { name: "plant", x: 196, y: 94, r: 40 },
+      { name: "bowl", x: 34, y: 150, r: 30 },
+      { name: "cat", x: 112, y: 155, r: 54 },
     ];
     const ACTIONS = ["Feed", "Play", "Focus", "Lamp"];
     const SKIES = ["clear", "cloud", "rain", "snow", "dusk", "night"];
+    const CLIP_NAMES = ["idle", "sleep", "focus", "pet", "eat", "play", "stretch", "glance"];
 
     const rainDrops = Array.from({ length: 16 }, (_, i) => ({
       x: (i * 19) % WIN.w,
@@ -102,19 +105,27 @@
     const canvas = document.getElementById("dial");
     const ctx = canvas.getContext("2d");
     const readout = document.getElementById("readout");
+    const frameEl = document.getElementById("frame");
+
     let action = 0;
     let asleep = false;
+    let focusing = false;
     let speed = 1;
     let showZones = false;
+    let thunder = false;
     let sky = "clear";
     let windows = {};
-    let idleFrames = [];
-    let idleFps = 15;
-    let clipTime = 0;
+    let clips = {};
+
+    let currentClip = "idle";
+    let clipElapsed = 0;
     let lastDraw = 0;
+    let idleSince = performance.now();
+    let ready = false;
 
     function say(line) {
-      readout.innerHTML = `<strong>${ACTIONS[action]}</strong><br>${asleep ? "Sleeping" : "Awake"} · ${line}`;
+      const mode = asleep ? "Sleeping" : focusing ? "Focus" : currentClip;
+      readout.innerHTML = `<strong>${ACTIONS[action]}</strong><br>${mode} · ${line}`;
     }
 
     function load(src) {
@@ -124,6 +135,23 @@
         img.onerror = reject;
         img.src = src;
       });
+    }
+
+    function trigger(name, reason) {
+      if (!clips[name]) return;
+      // Let the middle of a bite finish before another one-shot cuts in
+      if (currentClip === "eat" && !asleep && !focusing) {
+        const meta = clips.eat;
+        const progress = (clipElapsed * meta.fps) / meta.frames.length;
+        if (progress > 0.15 && progress < 0.80) {
+          say("finishing bite...");
+          return;
+        }
+      }
+      currentClip = name;
+      clipElapsed = 0;
+      idleSince = performance.now();
+      say(reason);
     }
 
     function hitZone(x, y) {
@@ -176,42 +204,97 @@
           }
         }
       }
+
+      if (thunder && (Math.floor(t * 10) % 47 === 0 || Math.floor(t * 10) % 47 === 2)) {
+        ctx.fillStyle = "rgba(235, 244, 255, 0.65)";
+        ctx.fillRect(WIN.x, WIN.y, WIN.w, WIN.h);
+      }
+      ctx.restore();
+    }
+
+    function drawSleepZzz(t) {
+      ctx.save();
+      ctx.font = "bold 12px ui-sans-serif, system-ui, sans-serif";
+      for (let i = 0; i < 3; i++) {
+        const phase = ((t * 0.45 + i / 3) % 1);
+        const x = 148 + i * 7 + Math.sin(phase * 6) * 3;
+        const y = 112 - phase * 34;
+        const alpha = Math.sin(phase * Math.PI);
+        ctx.fillStyle = `rgba(246, 239, 230, ${(alpha * 0.85).toFixed(2)})`;
+        ctx.fillText(i === 2 ? "Z" : "z", x, y);
+      }
       ctx.restore();
     }
 
     function draw(now) {
       const dt = lastDraw ? Math.min(50, now - lastDraw) : 0;
       lastDraw = now;
-      if (!asleep) clipTime += (dt / 1000) * speed;
+      const t = now / 1000;
 
-      ctx.clearRect(0, 0, SIZE, SIZE);
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(120, 120, 120, 0, Math.PI * 2);
-      ctx.clip();
-      ctx.fillStyle = "#1c140f";
-      ctx.fillRect(0, 0, SIZE, SIZE);
-
-      if (idleFrames.length) {
-        const index = asleep ? 0 : Math.floor(clipTime * idleFps) % idleFrames.length;
-        ctx.drawImage(idleFrames[index], 0, 0, SIZE, SIZE);
-        if (windows[sky]) ctx.drawImage(windows[sky], 0, 0, SIZE, SIZE);
-        drawWeatherMotion(now / 1000);
-        document.getElementById("frame").textContent =
-          asleep ? "sleep (rest pose)" : `idle ${index + 1} / ${idleFrames.length}`;
-      }
-
-      if (showZones) {
-        ctx.globalAlpha = 0.35;
-        for (const zone of ZONES) {
-          ctx.beginPath();
-          ctx.fillStyle = zone.name === "cat" ? "#e7a15a" : "#8fd3c8";
-          ctx.arc(zone.x, zone.y, zone.r, 0, Math.PI * 2);
-          ctx.fill();
+      if (ready) {
+        if (asleep && currentClip !== "sleep") {
+          currentClip = "sleep";
+          clipElapsed = 0;
+        } else if (!asleep && focusing && currentClip !== "focus") {
+          currentClip = "focus";
+          clipElapsed = 0;
         }
-        ctx.globalAlpha = 1;
+
+        clipElapsed += (dt / 1000) * speed;
+        const clip = clips[currentClip];
+        let frameIndex = Math.floor(clipElapsed * clip.fps);
+
+        if (clip.loop) {
+          frameIndex = frameIndex % clip.frames.length;
+        } else if (frameIndex >= clip.frames.length) {
+          currentClip = "idle";
+          clipElapsed = 0;
+          idleSince = now;
+          frameIndex = 0;
+          say("idle");
+        }
+
+        // Auto-stretch after 45s of quiet idle
+        if (!asleep && !focusing && currentClip === "idle" && now - idleSince > 45000) {
+          trigger("stretch", "auto stretch");
+        }
+
+        ctx.clearRect(0, 0, SIZE, SIZE);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(120, 120, 120, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = "#1c140f";
+        ctx.fillRect(0, 0, SIZE, SIZE);
+
+        const active = clips[currentClip];
+        const idx = Math.min(frameIndex, active.frames.length - 1);
+        ctx.drawImage(active.frames[idx], 0, 0, SIZE, SIZE);
+        if (windows[sky]) ctx.drawImage(windows[sky], 0, 0, SIZE, SIZE);
+        drawWeatherMotion(t);
+        if (asleep) drawSleepZzz(t);
+
+        if (focusing) {
+          ctx.strokeStyle = "#3dd598";
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.arc(120, 120, 114, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ((60 - (t % 60)) / 60));
+          ctx.stroke();
+        }
+
+        if (showZones) {
+          ctx.globalAlpha = 0.32;
+          for (const zone of ZONES) {
+            ctx.beginPath();
+            ctx.fillStyle = zone.name === "cat" ? "#e7a15a" : "#8fd3c8";
+            ctx.arc(zone.x, zone.y, zone.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        }
+        ctx.restore();
+        frameEl.textContent = `${currentClip} · frame ${idx + 1} / ${active.frames.length} (${active.fps} fps)`;
       }
-      ctx.restore();
       requestAnimationFrame(draw);
     }
 
@@ -219,7 +302,20 @@
       const rect = canvas.getBoundingClientRect();
       const x = (event.clientX - rect.left) * (SIZE / rect.width);
       const y = (event.clientY - rect.top) * (SIZE / rect.height);
-      say(`touch ${hitZone(x, y) || "outside"}`);
+      const zone = hitZone(x, y);
+      if (!zone) return;
+      if (asleep) {
+        asleep = false;
+        document.getElementById("sleep").classList.remove("active");
+        trigger("stretch", "woke up → stretch");
+        return;
+      }
+      if (focusing) return;
+      if (zone === "cat") trigger("pet", "touch cat → pet");
+      else if (zone === "bowl") trigger("eat", "touch bowl → eat");
+      else if (zone === "plant") trigger("play", "touch plant → play");
+      else if (zone === "window") trigger("glance", "touch window → glance");
+      else say(`touch ${zone}`);
     });
 
     document.getElementById("ccw").onclick = () => {
@@ -230,14 +326,62 @@
       action = (action + 1) % ACTIONS.length;
       say("knob right");
     };
-    document.getElementById("press").onclick = () => say(`press ${ACTIONS[action]}`);
+    document.getElementById("press").onclick = () => {
+      if (asleep) {
+        asleep = false;
+        document.getElementById("sleep").classList.remove("active");
+        trigger("stretch", "wake → stretch");
+        return;
+      }
+      const act = ACTIONS[action];
+      if (act === "Feed") trigger("eat", "Feed → eat");
+      else if (act === "Play") trigger("play", "Play → play");
+      else if (act === "Focus") {
+        focusing = !focusing;
+        document.getElementById("focus").classList.toggle("active", focusing);
+        currentClip = focusing ? "focus" : "idle";
+        clipElapsed = 0;
+        say(focusing ? "focus on" : "focus off");
+      } else {
+        say("lamp brightness");
+      }
+    };
     document.getElementById("sleep").onclick = () => {
+      const wasAsleep = asleep;
       asleep = !asleep;
-      say(asleep ? "sleep on" : "sleep off");
+      focusing = false;
+      document.getElementById("sleep").classList.toggle("active", asleep);
+      document.getElementById("focus").classList.remove("active");
+      if (asleep) {
+        currentClip = "sleep";
+        clipElapsed = 0;
+        say("sleep on");
+      } else if (wasAsleep) {
+        trigger("stretch", "wake → stretch");
+      }
+    };
+    document.getElementById("focus").onclick = () => {
+      focusing = !focusing;
+      asleep = false;
+      document.getElementById("focus").classList.toggle("active", focusing);
+      document.getElementById("sleep").classList.remove("active");
+      currentClip = focusing ? "focus" : "idle";
+      clipElapsed = 0;
+      say(focusing ? "focus on" : "focus off");
+    };
+    document.getElementById("stretch").onclick = () => {
+      asleep = false;
+      focusing = false;
+      document.getElementById("sleep").classList.remove("active");
+      document.getElementById("focus").classList.remove("active");
+      trigger("stretch", "stretch");
     };
     document.getElementById("speed").oninput = (event) => {
       speed = Number(event.target.value);
       document.getElementById("speed-val").textContent = `${speed.toFixed(2)}×`;
+    };
+    document.getElementById("thunder").onchange = (event) => {
+      thunder = event.target.checked;
     };
     document.getElementById("zones").onchange = (event) => {
       showZones = event.target.checked;
@@ -251,30 +395,47 @@
       button.textContent = name;
       if (name === sky) button.classList.add("active");
       button.onclick = () => {
+        const prev = sky;
         sky = name;
         for (const k of SKIES) skyButtons[k].classList.toggle("active", k === sky);
-        say(name);
+        if (name === "rain" && prev !== "rain" && !asleep && !focusing) {
+          trigger("glance", "rain → glance at window");
+        } else {
+          say(name);
+        }
       };
       skyButtons[name] = button;
       skyRow.appendChild(button);
     }
 
-    say("ready");
+    say("loading");
     requestAnimationFrame(draw);
-    fetch("../art/anim/idle/meta.json")
+    fetch("../art/anim/manifest.json")
       .then((r) => r.json())
-      .then((meta) => {
-        idleFps = meta.fps || 15;
-        return Promise.all([
-          ...SKIES.map((name) => load(`../art/layers/window-${name}.png`).then((img) => [name, img])),
-          ...Array.from({ length: meta.count }, (_, i) =>
-            load(`../art/anim/idle/f${String(i).padStart(3, "0")}.jpg`)
-          ),
-        ]);
-      })
-      .then((loaded) => {
-        for (const item of loaded.slice(0, SKIES.length)) windows[item[0]] = item[1];
-        idleFrames = loaded.slice(SKIES.length);
+      .then(async (manifest) => {
+        const winLoaded = await Promise.all(
+          SKIES.map((name) => load(`../art/layers/window-${name}.png`).then((img) => [name, img]))
+        );
+        for (const [name, img] of winLoaded) windows[name] = img;
+
+        const loadClip = async (name) => {
+          const info = manifest[name];
+          if (!info) return;
+          const frames = await Promise.all(
+            Array.from({ length: info.count }, (_, i) =>
+              load(`../art/anim/${name}/f${String(i).padStart(3, "0")}.jpg`)
+            )
+          );
+          clips[name] = { frames, fps: info.fps, loop: info.loop };
+        };
+
+        await loadClip("idle");
+        ready = true;
+        say("ready (loading actions...)");
+        for (const name of CLIP_NAMES.slice(1)) {
+          await loadClip(name);
+        }
+        say("ready · all 8 clips");
       })
       .catch(() => say("art failed to load"));
   </script>

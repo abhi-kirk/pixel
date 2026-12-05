@@ -4,7 +4,7 @@
 
 #include "gfx/sprites.h"
 #include "net/net.h"
-#include "pet/idle.h"
+#include "pet/pet.h"
 #include "scene/scene.h"
 
 namespace {
@@ -13,7 +13,7 @@ constexpr int kPulsesPerDetent = 4;
 constexpr uint32_t kDecayMs = 60000;
 constexpr uint32_t kFocusMs = 60000;
 constexpr uint32_t kWheelMs = 2400;
-constexpr uint32_t kPetCooldownMs = 900;
+constexpr uint32_t kTouchCooldownMs = 450;
 constexpr uint32_t kWeatherMs = 20UL * 60UL * 1000UL;
 
 enum Action : uint8_t { kFeed = 0, kPlay, kFocus, kLamp, kActionCount };
@@ -39,11 +39,12 @@ long lastEncoder = 0;
 uint32_t wheelUntil = 0;
 uint32_t focusStart = 0;
 uint32_t lastDecay = 0;
-uint32_t lastPet = 0;
+uint32_t lastTouch = 0;
 uint32_t nextWeather = 0;
 int32_t lastEpoch = 0;
 bool setupHoldHandled = false;
 Sky sky = {};
+PetState pet = {};
 
 uint16_t arcColor(uint8_t index) {
     switch (index) {
@@ -64,6 +65,12 @@ void beep(uint16_t freq, uint32_t ms) {
     if (soundOn && !asleep) {
         M5Dial.Speaker.tone(freq, ms);
     }
+}
+
+bool inCircle(int x, int y, int cx, int cy, int r) {
+    int dx = x - cx;
+    int dy = y - cy;
+    return dx * dx + dy * dy <= r * r;
 }
 
 int32_t epochMinutes(const m5::rtc_datetime_t& dt) {
@@ -110,11 +117,13 @@ void adoptClock(const char* why) {
     if (strcmp(why, "rtc") == 0 && delta > 0) applyDecay(delta);
     lastEpoch = epoch;
     saveStats();
-    Serial.printf("[clock] %s %04d-%02d-%02d %02d:%02d:%02d %+ldm\n",
+    Serial.printf("[clock] %s %04d-%02d-%02d %02d:%02d:%02d %+ldm season=%s moon=%.2f\n",
                   why,
                   clock.date.year, clock.date.month, clock.date.date,
                   clock.time.hours, clock.time.minutes, clock.time.seconds,
-                  static_cast<long>(delta));
+                  static_cast<long>(delta),
+                  skySeasonName(clock.date.month, sky.hasLat ? sky.lat : 37.0f),
+                  skyMoonPhase(clock.date.year, clock.date.month, clock.date.date));
 }
 
 void loadStats() {
@@ -155,9 +164,9 @@ void drawLabel(const char* text) {
     canvas.drawString(text, 120, 18);
 }
 
-void drawScene() {
+void drawScene(const PetFrame& pf) {
     uint32_t t0 = micros();
-    sceneDraw(canvas, sky, asleep);
+    sceneDraw(canvas, sky, pf.clip, pf.frame, asleep);
     uint32_t t1 = micros();
 
     if (focusing) {
@@ -228,25 +237,53 @@ void drawScene() {
     }
 }
 
-void doAction() {
+void doFeed(uint32_t nowMs) {
+    hunger = clampStat(hunger - 28);
+    mood = clampStat(mood + 8);
+    bond = clampStat(bond + 2);
+    beep(880, 40);
+    petTrigger(&pet, kClipEat, nowMs);
+    saveStats();
+    Serial.printf("[feed] hunger=%u mood=%u\n", hunger, mood);
+}
+
+void doPlay(uint32_t nowMs) {
+    mood = clampStat(mood + 16);
+    energy = clampStat(energy - 8);
+    bond = clampStat(bond + 6);
+    beep(1320, 30);
+    petTrigger(&pet, kClipPlay, nowMs);
+    saveStats();
+    Serial.printf("[play] mood=%u energy=%u bond=%u\n", mood, energy, bond);
+}
+
+void doPet(uint32_t nowMs) {
+    bond = clampStat(bond + 3);
+    mood = clampStat(mood + 5);
+    beep(1760, 20);
+    petTrigger(&pet, kClipPet, nowMs);
+    saveStats();
+    Serial.printf("[pet] bond=%u mood=%u\n", bond, mood);
+}
+
+void doGlance(uint32_t nowMs) {
+    beep(1040, 16);
+    petTrigger(&pet, kClipGlance, nowMs);
+    Serial.println("[window] glance");
+}
+
+void doAction(uint32_t nowMs) {
     switch (action) {
         case kFeed:
-            hunger = clampStat(hunger - 28);
-            mood = clampStat(mood + 8);
-            bond = clampStat(bond + 2);
-            beep(880, 40);
-            Serial.printf("[feed] hunger=%u mood=%u\n", hunger, mood);
+            doFeed(nowMs);
             break;
         case kPlay:
-            mood = clampStat(mood + 16);
-            energy = clampStat(energy - 8);
-            bond = clampStat(bond + 6);
-            beep(1320, 30);
-            Serial.printf("[play] mood=%u energy=%u bond=%u\n", mood, energy, bond);
+            doPlay(nowMs);
             break;
         case kFocus:
             focusing = true;
-            focusStart = millis();
+            focusStart = nowMs;
+            petSetFocus(&pet, true, nowMs);
             beep(660, 50);
             Serial.println("[focus] start 60s");
             break;
@@ -256,15 +293,16 @@ void doAction() {
             else brightness = 50;
             M5Dial.Display.setBrightness(brightness);
             beep(500, 20);
+            saveStats();
             Serial.printf("[lamp] brightness=%u\n", brightness);
             break;
     }
-    wheelUntil = millis() + kWheelMs;
-    saveStats();
+    wheelUntil = nowMs + kWheelMs;
 }
 
-void finishFocus(bool completed) {
+void finishFocus(bool completed, uint32_t nowMs) {
     focusing = false;
+    petSetFocus(&pet, false, nowMs);
     if (completed) {
         bond = clampStat(bond + 10);
         mood = clampStat(mood + 12);
@@ -285,6 +323,7 @@ void setup() {
     Serial.begin(115200);
     delay(200);
 
+    netLoad(&sky);
     prefs.begin("loop", false);
     loadStats();
 
@@ -300,7 +339,6 @@ void setup() {
         prefs.putBool("asleep", false);
         netPortal();
     }
-    netLoad(&sky);
 
     canvas.setColorDepth(16);
     if (!canvas.createSprite(kRoomW, kRoomH)) {
@@ -308,11 +346,13 @@ void setup() {
         return;
     }
 
+    uint32_t nowMs = millis();
+    petInit(&pet, asleep, nowMs);
     M5Dial.Display.setBrightness(asleep ? 16 : brightness);
     lastEncoder = M5Dial.Encoder.read();
-    lastDecay = millis();
-    nextWeather = millis() + 2500;
-    drawScene();
+    lastDecay = nowMs;
+    nextWeather = nowMs + 2500;
+    drawScene(petTick(&pet, nowMs));
     Serial.println("[boot] Pixel is home");
 }
 
@@ -332,7 +372,7 @@ void loop() {
     }
 
     if (focusing && nowMs - focusStart >= kFocusMs) {
-        finishFocus(true);
+        finishFocus(true, nowMs);
         dirty = true;
     }
 
@@ -363,8 +403,9 @@ void loop() {
     }
     if (M5Dial.BtnA.pressedFor(700) && !longPressHandled) {
         longPressHandled = true;
-        if (focusing) finishFocus(false);
+        if (focusing) finishFocus(false, nowMs);
         asleep = !asleep;
+        petSetSleep(&pet, asleep, nowMs);
         M5Dial.Display.setBrightness(asleep ? 16 : brightness);
         beep(400, 40);
         saveStats();
@@ -375,12 +416,14 @@ void loop() {
         if (!longPressHandled) {
             if (asleep) {
                 asleep = false;
+                petSetSleep(&pet, false, nowMs);
                 M5Dial.Display.setBrightness(brightness);
                 saveStats();
+                Serial.println("[sleep] wake");
             } else if (focusing) {
-                finishFocus(false);
+                finishFocus(false, nowMs);
             } else {
-                doAction();
+                doAction(nowMs);
             }
             dirty = true;
         }
@@ -388,24 +431,34 @@ void loop() {
     }
 
     auto touch = M5Dial.Touch.getDetail();
-    if (touch.wasPressed() && !asleep && !focusing && nowMs - lastPet > kPetCooldownMs) {
+    if (touch.wasPressed() && !asleep && !focusing && nowMs - lastTouch > kTouchCooldownMs) {
         int x = touch.x;
         int y = touch.y;
-        if (x >= kCatX && x < kCatX + kCatW && y >= kCatY && y < kCatY + kCatH) {
-            lastPet = nowMs;
-            bond = clampStat(bond + 3);
-            mood = clampStat(mood + 5);
-            beep(1760, 20);
-            saveStats();
-            Serial.printf("[pet] bond=%u mood=%u\n", bond, mood);
+        if (inCircle(x, y, 34, 150, 30)) {
+            lastTouch = nowMs;
+            doFeed(nowMs);
+            dirty = true;
+        } else if (inCircle(x, y, kWinCx, kWinCy, 44)) {
+            lastTouch = nowMs;
+            doGlance(nowMs);
+            dirty = true;
+        } else if (inCircle(x, y, 196, 94, 40)) {
+            lastTouch = nowMs;
+            doPlay(nowMs);
+            dirty = true;
+        } else if (inCircle(x, y, 112, 155, 56)) {
+            lastTouch = nowMs;
+            doPet(nowMs);
             dirty = true;
         }
     }
 
-    int frame = idleFrame(nowMs, asleep);
-    static int lastFrame = -1;
-    if (frame != lastFrame) {
-        lastFrame = frame;
+    PetFrame pf = petTick(&pet, nowMs);
+    static ClipId lastClip = kClipCount;
+    static uint16_t lastFrame = 65535;
+    if (pf.clip != lastClip || pf.frame != lastFrame) {
+        lastClip = pf.clip;
+        lastFrame = pf.frame;
         dirty = true;
     }
     if (!asleep && !focusing && wheelUntil != 0 && nowMs > wheelUntil) {
@@ -422,14 +475,24 @@ void loop() {
 
     if (!focusing && nowMs >= nextWeather) {
         nextWeather = nowMs + kWeatherMs;
+        int prevRainProb = sky.rainProb;
+        bool wasRaining = skyRaining(sky);
         bool clockSynced = false;
-        if (netFetch(&sky, &clockSynced)) dirty = true;
+        if (netFetch(&sky, &clockSynced)) {
+            bool rainRising = (skyRaining(sky) && !wasRaining) ||
+                              (sky.rainProb >= 40 && sky.rainProb >= prevRainProb + 15);
+            if (rainRising && !asleep && !focusing) {
+                petTrigger(&pet, kClipGlance, millis());
+                Serial.printf("[sky] rain chance %d%% -> glance\n", sky.rainProb);
+            }
+            dirty = true;
+        }
         if (clockSynced) {
             adoptClock("ntp");
             dirty = true;
         }
     }
 
-    if (dirty) drawScene();
+    if (dirty) drawScene(pf);
     delay(1);
 }

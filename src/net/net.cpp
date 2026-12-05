@@ -43,6 +43,32 @@ bool readNumber(const String& body, const char* key, float* out, int from = 0) {
     return true;
 }
 
+bool readArrayNumber(const String& body, const char* key, float* out, int from = 0) {
+    int at = body.indexOf(key, from);
+    if (at < 0) return false;
+    at = body.indexOf('[', at);
+    if (at < 0) return false;
+    ++at;
+    while (at < body.length() && (body[at] == ' ' || body[at] == '\n' || body[at] == '\r' || body[at] == '\t')) {
+        ++at;
+    }
+    if (at >= body.length() || body[at] == ']' || body[at] == 'n' || body[at] == '"') return false;
+    *out = body.substring(at).toFloat();
+    return true;
+}
+
+bool readIsoMinutes(const String& body, const char* key, int* outMin, int from = 0) {
+    int at = body.indexOf(key, from);
+    if (at < 0) return false;
+    at = body.indexOf('T', at);
+    if (at < 0 || at + 5 >= body.length()) return false;
+    int hh = body.substring(at + 1, at + 3).toInt();
+    int mm = body.substring(at + 4, at + 6).toInt();
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return false;
+    *outMin = hh * 60 + mm;
+    return true;
+}
+
 bool connectSta(const String& ssid, const String& pass, uint32_t timeoutMs) {
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
@@ -173,6 +199,12 @@ void netLoad(Sky* sky) {
     sky->code = prefs.getInt("code", 0);
     sky->tempF = prefs.getInt("tempF", 0);
     sky->windKmh = prefs.getInt("wind", 0);
+    sky->cloudPct = prefs.getInt("cloud", 0);
+    sky->rainProb = prefs.getInt("rainProb", 0);
+    sky->sunriseMin = prefs.getInt("sunrise", -1);
+    sky->sunsetMin = prefs.getInt("sunset", -1);
+    sky->hasLat = prefs.isKey("lat");
+    sky->lat = sky->hasLat ? prefs.getFloat("lat", 0.0f) : 0.0f;
     prefs.end();
 }
 
@@ -184,6 +216,10 @@ bool skyRaining(const Sky& sky) {
 bool skySnowing(const Sky& sky) {
     if (!sky.known) return false;
     return (sky.code >= 71 && sky.code <= 77) || (sky.code >= 85 && sky.code <= 86);
+}
+
+bool skyThunder(const Sky& sky) {
+    return sky.known && sky.code >= 95;
 }
 
 void netPortal() {
@@ -347,9 +383,12 @@ bool netFetch(Sky* sky, bool* clockSynced) {
 
     bool updated = false;
     if (havePlace) {
+        sky->hasLat = true;
+        sky->lat = lat;
         String url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(lat, 4) +
                      "&longitude=" + String(lon, 4) +
-                     "&current=temperature_2m,weather_code,wind_speed_10m"
+                     "&current=temperature_2m,weather_code,wind_speed_10m,cloud_cover"
+                     "&daily=sunrise,sunset,precipitation_probability_max&forecast_days=1"
                      "&temperature_unit=fahrenheit&wind_speed_unit=kmh&timezone=" +
                      (namedZone ? urlEncode(zone) : String("auto"));
         WiFiClientSecure client;
@@ -364,27 +403,51 @@ bool netFetch(Sky* sky, bool* clockSynced) {
             float temp = 0;
             float wcode = 0;
             float wind = 0;
+            float cloud = 0;
+            float rainProb = 0;
+            int sunriseMin = -1;
+            int sunsetMin = -1;
             int currentAt = body.indexOf("\"current\":");
             if (currentAt < 0) currentAt = 0;
+            int dailyAt = body.indexOf("\"daily\":");
             if (code == 200 &&
                 readNumber(body, "\"temperature_2m\"", &temp, currentAt) &&
                 readNumber(body, "\"weather_code\"", &wcode, currentAt)) {
                 readNumber(body, "\"wind_speed_10m\"", &wind, currentAt);
+                readNumber(body, "\"cloud_cover\"", &cloud, currentAt);
+                if (dailyAt >= 0) {
+                    readIsoMinutes(body, "\"sunrise\"", &sunriseMin, dailyAt);
+                    readIsoMinutes(body, "\"sunset\"", &sunsetMin, dailyAt);
+                    readArrayNumber(body, "\"precipitation_probability_max\"", &rainProb, dailyAt);
+                }
                 sky->known = true;
                 sky->tempF = static_cast<int>(temp + (temp >= 0 ? 0.5f : -0.5f));
                 sky->code = static_cast<int>(wcode);
                 sky->windKmh = static_cast<int>(wind + 0.5f);
+                sky->cloudPct = static_cast<int>(cloud + 0.5f);
+                sky->rainProb = static_cast<int>(rainProb + 0.5f);
+                if (sunriseMin >= 0) sky->sunriseMin = sunriseMin;
+                if (sunsetMin >= 0) sky->sunsetMin = sunsetMin;
                 prefs.putBool("known", true);
                 prefs.putInt("tempF", sky->tempF);
                 prefs.putInt("code", sky->code);
                 prefs.putInt("wind", sky->windKmh);
+                prefs.putInt("cloud", sky->cloudPct);
+                prefs.putInt("rainProb", sky->rainProb);
+                if (sky->sunriseMin >= 0) prefs.putInt("sunrise", sky->sunriseMin);
+                if (sky->sunsetMin >= 0) prefs.putInt("sunset", sky->sunsetMin);
                 float offset = 0;
                 if ((namedZone || !tzPhone) && readNumber(body, "\"utc_offset_seconds\"", &offset)) {
                     prefs.putInt("tz", static_cast<int>(offset));
                     haveTz = true;
                 }
                 updated = true;
-                Serial.printf("[wifi] sky %dF code=%d wind=%d\n", sky->tempF, sky->code, sky->windKmh);
+                Serial.printf("[wifi] sky %dF code=%d cloud=%d%% rain=%d%% wind=%d sun=%02d:%02d-%02d:%02d\n",
+                              sky->tempF, sky->code, sky->cloudPct, sky->rainProb, sky->windKmh,
+                              sky->sunriseMin >= 0 ? sky->sunriseMin / 60 : -1,
+                              sky->sunriseMin >= 0 ? sky->sunriseMin % 60 : 0,
+                              sky->sunsetMin >= 0 ? sky->sunsetMin / 60 : -1,
+                              sky->sunsetMin >= 0 ? sky->sunsetMin % 60 : 0);
             } else {
                 Serial.printf("[wifi] weather failed %d\n", code);
             }

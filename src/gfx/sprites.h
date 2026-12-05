@@ -19,8 +19,26 @@ constexpr int kWinRx = 37;
 constexpr int kWinRy = 40;
 
 constexpr int kSkyCount = 6;
-constexpr int kIdleCount = 90;
-constexpr int kIdleFps = 15;
+
+enum ClipId : uint8_t {
+    kClipIdle = 0,
+    kClipSleep,
+    kClipFocus,
+    kClipPet,
+    kClipEat,
+    kClipPlay,
+    kClipStretch,
+    kClipGlance,
+    kClipCount,
+};
+
+struct ClipMeta {
+    const uint8_t* data;
+    const uint32_t* offsets;
+    uint16_t frameCount;
+    uint8_t fps;
+    bool loop;
+};
 
 extern const uint16_t kWindowClear[6000];
 extern const uint16_t kWindowCloud[6000];
@@ -30,5 +48,21 @@ extern const uint16_t kWindowDusk[6000];
 extern const uint16_t kWindowNight[6000];
 extern const uint16_t* const kWindows[kSkyCount];
 
-extern const uint32_t kIdleJpgOffsets[91];
-extern const uint8_t kIdleJpgData[961455];
+extern const uint32_t kIdleJpgOffsets[85];
+extern const uint8_t kIdleJpgData[846386];
+extern const uint32_t kSleepJpgOffsets[60];
+extern const uint8_t kSleepJpgData[577837];
+extern const uint32_t kFocusJpgOffsets[60];
+extern const uint8_t kFocusJpgData[603127];
+extern const uint32_t kPetJpgOffsets[70];
+extern const uint8_t kPetJpgData[700623];
+extern const uint32_t kEatJpgOffsets[71];
+extern const uint8_t kEatJpgData[698041];
+extern const uint32_t kPlayJpgOffsets[53];
+extern const uint8_t kPlayJpgData[526489];
+extern const uint32_t kStretchJpgOffsets[72];
+extern const uint8_t kStretchJpgData[736780];
+extern const uint32_t kGlanceJpgOffsets[70];
+extern const uint8_t kGlanceJpgData[711017];
+
+extern const ClipMeta kClips[kClipCount];

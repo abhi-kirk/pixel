@@ -1,0 +1,42 @@
+{
+  "idle": {
+    "count": 84,
+    "fps": 14,
+    "loop": true
+  },
+  "sleep": {
+    "count": 59,
+    "fps": 10,
+    "loop": true
+  },
+  "focus": {
+    "count": 59,
+    "fps": 10,
+    "loop": true
+  },
+  "pet": {
+    "count": 69,
+    "fps": 12,
+    "loop": false
+  },
+  "eat": {
+    "count": 70,
+    "fps": 12,
+    "loop": false
+  },
+  "play": {
+    "count": 52,
+    "fps": 12,
+    "loop": false
+  },
+  "stretch": {
+    "count": 71,
+    "fps": 12,
+    "loop": false
+  },
+  "glance": {
+    "count": 69,
+    "fps": 12,
+    "loop": false
+  }
+}

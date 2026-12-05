@@ -3,8 +3,8 @@
 
 Run: uv run --with pillow --with numpy --with opencv-python-headless python tools/convert_art.py
 
-- Extracts 15 FPS 240x240 baseline Q75 JPEGs from art/clips/idle.mp4 into
-  art/anim/idle/ and packs them into src/gfx/idle_jpg_data.cpp.
+- Extracts 240x240 baseline Q72 JPEGs from art/clips/<name>.mp4 into
+  art/anim/<name>/ and packs each clip into src/gfx/clip_<name>_data.cpp.
 - Fits art/skies/{clear,cloud,rain,snow,dusk,night}.jpg into the crossbar-free
   circular window cutout (convex hull of the glass hole in art/layers/shell.png)
   with a recessed inner rim shadow, emitting 240x240 RGBA overlays for the
@@ -24,8 +24,19 @@ ART = ROOT / "art"
 OUT = ROOT / "src" / "gfx"
 KEY = 0xF81F
 SKIES = ["clear", "cloud", "rain", "snow", "dusk", "night"]
-IDLE_FPS = 15
-JPEG_QUALITY = 75
+JPEG_QUALITY = 72
+
+# (name, fps, loop, start_frame, end_frame_or_None)
+CLIPS = [
+    ("idle", 14, True, 0, None),
+    ("sleep", 10, True, 0, None),
+    ("focus", 10, True, 0, None),
+    ("pet", 12, False, 0, 138),
+    ("eat", 12, False, 0, 140),
+    ("play", 12, False, 24, 128),
+    ("stretch", 12, False, 0, 142),
+    ("glance", 12, False, 4, 142),
+]
 
 
 def rgb565(r: int, g: int, b: int) -> int:
@@ -62,7 +73,7 @@ def write_u16(path: Path, tables: list[tuple[str, list[int]]]) -> None:
     path.write_text("\n".join(lines))
 
 
-def write_jpg_blob(path: Path, frames: list[bytes]) -> tuple[int, list[int]]:
+def write_clip_cpp(path: Path, sym: str, frames: list[bytes]) -> tuple[int, int]:
     offsets = [0]
     blob = bytearray()
     for frame in frames:
@@ -70,20 +81,20 @@ def write_jpg_blob(path: Path, frames: list[bytes]) -> tuple[int, list[int]]:
         offsets.append(len(blob))
 
     lines = ["#include <stdint.h>", ""]
-    lines.append(f"extern const uint32_t kIdleJpgOffsets[{len(offsets)}] = {{")
+    lines.append(f"extern const uint32_t k{sym}JpgOffsets[{len(offsets)}] = {{")
     for i in range(0, len(offsets), 8):
         chunk = ", ".join(str(v) for v in offsets[i : i + 8])
         lines.append(f"  {chunk},")
     lines.append("};")
     lines.append("")
-    lines.append(f"extern const uint8_t kIdleJpgData[{len(blob)}] = {{")
+    lines.append(f"extern const uint8_t k{sym}JpgData[{len(blob)}] = {{")
     for i in range(0, len(blob), 16):
         chunk = ", ".join(f"0x{b:02X}" for b in blob[i : i + 16])
         lines.append(f"  {chunk},")
     lines.append("};")
     lines.append("")
     path.write_text("\n".join(lines))
-    return len(blob), offsets
+    return len(blob), len(offsets)
 
 
 def build_windows() -> tuple[list[tuple[str, list[int]]], dict[str, int]]:
@@ -141,8 +152,8 @@ def build_windows() -> tuple[list[tuple[str, list[int]]], dict[str, int]]:
     return tables, win_box
 
 
-def build_idle_clip() -> list[bytes]:
-    clip_path = ART / "clips" / "idle.mp4"
+def build_clip(name: str, target_fps: int, loop: bool, start_f: int, end_f: int | None) -> list[bytes]:
+    clip_path = ART / "clips" / f"{name}.mp4"
     cap = cv2.VideoCapture(str(clip_path))
     fps = cap.get(cv2.CAP_PROP_FPS)
     raw_frames = []
@@ -155,38 +166,56 @@ def build_idle_clip() -> list[bytes]:
     if not raw_frames:
         raise SystemExit(f"failed to read frames from {clip_path}")
 
-    dur = len(raw_frames) / fps
-    target_n = round(dur * IDLE_FPS)
+    s = max(0, min(start_f, len(raw_frames) - 2))
+    e = len(raw_frames) if end_f is None else max(s + 2, min(end_f, len(raw_frames)))
+    span = raw_frames[s:e]
+
+    dur = len(span) / fps
+    target_n = max(4, round(dur * target_fps))
     indices = [
-        min(len(raw_frames) - 1, round(i * (len(raw_frames) - 1) / max(1, target_n - 1)))
+        min(len(span) - 1, round(i * (len(span) - 1) / max(1, target_n - 1)))
         for i in range(target_n)
     ]
-    if len(indices) > 2:
+    if loop and len(indices) > 2:
         indices = indices[:-1]
 
-    out_dir = ART / "anim" / "idle"
+    out_dir = ART / "anim" / name
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("f*.jpg"):
         old.unlink()
 
     jpg_frames: list[bytes] = []
     for idx, fi in enumerate(indices):
-        im = Image.fromarray(raw_frames[fi]).resize((240, 240), Image.Resampling.LANCZOS)
+        im = Image.fromarray(span[fi]).resize((240, 240), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=JPEG_QUALITY, progressive=False, subsampling="4:2:0", optimize=True)
+        im.save(
+            buf,
+            format="JPEG",
+            quality=JPEG_QUALITY,
+            progressive=False,
+            subsampling="4:2:0",
+            optimize=True,
+        )
         data = buf.getvalue()
         jpg_frames.append(data)
         (out_dir / f"f{idx:03d}.jpg").write_bytes(data)
 
     (out_dir / "meta.json").write_text(
-        json.dumps({"count": len(jpg_frames), "fps": IDLE_FPS}, indent=2) + "\n"
+        json.dumps({"count": len(jpg_frames), "fps": target_fps, "loop": loop}, indent=2) + "\n"
     )
     return jpg_frames
 
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    for stale in ("room_data.cpp", "cat_data.cpp", "exterior_data.cpp", "prop_data.cpp", "idle_data.cpp"):
+    for stale in (
+        "room_data.cpp",
+        "cat_data.cpp",
+        "exterior_data.cpp",
+        "prop_data.cpp",
+        "idle_data.cpp",
+        "idle_jpg_data.cpp",
+    ):
         path = OUT / stale
         if path.exists():
             path.unlink()
@@ -194,11 +223,39 @@ def main() -> None:
     windows, win_box = build_windows()
     write_u16(OUT / "window_data.cpp", windows)
 
-    jpg_frames = build_idle_clip()
-    blob_size, offsets = write_jpg_blob(OUT / "idle_jpg_data.cpp", jpg_frames)
+    clip_infos = []
+    total_bytes = 0
+    total_frames = 0
+    manifest = {}
+    for name, target_fps, loop, start_f, end_f in CLIPS:
+        sym = name.capitalize()
+        frames = build_clip(name, target_fps, loop, start_f, end_f)
+        blob_size, offset_count = write_clip_cpp(OUT / f"clip_{name}_data.cpp", sym, frames)
+        total_bytes += blob_size
+        total_frames += len(frames)
+        clip_infos.append((name, sym, len(frames), target_fps, loop, blob_size, offset_count))
+        manifest[name] = {"count": len(frames), "fps": target_fps, "loop": loop}
+        print(
+            f"  {name:8s}: {len(frames):3d}f @ {target_fps:2d}fps "
+            f"({'loop' if loop else 'once'}) -> {blob_size / 1024:6.1f} KB "
+            f"({blob_size / len(frames) / 1024:.2f} KB/f)"
+        )
+
+    (ART / "anim" / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     win_px = win_box["w"] * win_box["h"]
     win_syms = ", ".join(name for name, _ in windows)
+
+    enum_lines = []
+    for i, (name, sym, *_rest) in enumerate(clip_infos):
+        suffix = " = 0" if i == 0 else ""
+        enum_lines.append(f"    kClip{sym}{suffix},")
+
+    extern_lines = []
+    for _name, sym, _fc, _fps, _loop, blob_size, offset_count in clip_infos:
+        extern_lines.append(f"extern const uint32_t k{sym}JpgOffsets[{offset_count}];")
+        extern_lines.append(f"extern const uint8_t k{sym}JpgData[{blob_size}];")
+
     header = f"""#pragma once
 #include <stdint.h>
 
@@ -220,8 +277,19 @@ constexpr int kWinRx = {win_box['rx']};
 constexpr int kWinRy = {win_box['ry']};
 
 constexpr int kSkyCount = {len(SKIES)};
-constexpr int kIdleCount = {len(jpg_frames)};
-constexpr int kIdleFps = {IDLE_FPS};
+
+enum ClipId : uint8_t {{
+{chr(10).join(enum_lines)}
+    kClipCount,
+}};
+
+struct ClipMeta {{
+    const uint8_t* data;
+    const uint32_t* offsets;
+    uint16_t frameCount;
+    uint8_t fps;
+    bool loop;
+}};
 
 extern const uint16_t kWindowClear[{win_px}];
 extern const uint16_t kWindowCloud[{win_px}];
@@ -231,22 +299,29 @@ extern const uint16_t kWindowDusk[{win_px}];
 extern const uint16_t kWindowNight[{win_px}];
 extern const uint16_t* const kWindows[kSkyCount];
 
-extern const uint32_t kIdleJpgOffsets[{len(offsets)}];
-extern const uint8_t kIdleJpgData[{blob_size}];
+{chr(10).join(extern_lines)}
+
+extern const ClipMeta kClips[kClipCount];
 """
     (OUT / "sprites.h").write_text(header)
+
+    clip_rows = []
+    for _name, sym, fc, fps, loop, _bs, _oc in clip_infos:
+        clip_rows.append(f"    {{k{sym}JpgData, k{sym}JpgOffsets, {fc}, {fps}, {'true' if loop else 'false'}}},")
 
     tables = f"""#include "sprites.h"
 
 const uint16_t* const kWindows[kSkyCount] = {{{win_syms}}};
+
+const ClipMeta kClips[kClipCount] = {{
+{chr(10).join(clip_rows)}
+}};
 """
     (OUT / "frame_tables.cpp").write_text(tables)
 
-    avg_kb = blob_size / len(jpg_frames) / 1024.0
     print(
-        f"windows {len(windows)} ({win_box['w']}x{win_box['h']} at {win_box['x']},{win_box['y']}, "
-        f"{len(windows) * win_px * 2 / 1024:.1f} KB) · "
-        f"idle {len(jpg_frames)} frames @ {IDLE_FPS} fps ({blob_size / 1024:.1f} KB, avg {avg_kb:.2f} KB/f)"
+        f"total: {len(windows)} windows ({len(windows) * win_px * 2 / 1024:.1f} KB) · "
+        f"{len(clip_infos)} clips ({total_frames} frames, {total_bytes / 1024 / 1024:.2f} MB)"
     )
 
 
