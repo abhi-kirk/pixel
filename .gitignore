@@ -5,4 +5,4 @@ compile_commands.json
 .vscode/launch.json
 .vscode/ipch
 .DS_Store
-art/rive/build/
+__pycache__/

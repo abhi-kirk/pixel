@@ -156,7 +156,9 @@ void drawLabel(const char* text) {
 }
 
 void drawScene() {
+    uint32_t t0 = micros();
     sceneDraw(canvas, sky, asleep);
+    uint32_t t1 = micros();
 
     if (focusing) {
         uint32_t elapsed = millis() - focusStart;
@@ -194,7 +196,36 @@ void drawScene() {
             }
         }
     }
+    uint32_t t2 = micros();
     canvas.pushSprite(&M5Dial.Display, 0, 0);
+    uint32_t t3 = micros();
+
+    static uint32_t perfWarmup = 0;
+    static uint32_t perfCount = 0;
+    static uint32_t perfStartMs = 0;
+    static uint64_t perfSceneUs = 0;
+    static uint64_t perfPushUs = 0;
+    static bool perfLogged = false;
+    if (!perfLogged && millis() > 9000) {
+        if (perfWarmup < 10) {
+            ++perfWarmup;
+        } else {
+            if (perfCount == 0) perfStartMs = millis();
+            perfSceneUs += (t1 - t0);
+            perfPushUs += (t3 - t2);
+            ++perfCount;
+            if (perfCount >= 60) {
+                uint32_t elapsedMs = millis() - perfStartMs;
+                float fps = elapsedMs > 0 ? (perfCount * 1000.0f / elapsedMs) : 0.0f;
+                Serial.printf("[perf] fps=%.1f decode=%.1fms push=%.1fms heap=%u\n",
+                              fps,
+                              (perfSceneUs / static_cast<float>(perfCount)) / 1000.0f,
+                              (perfPushUs / static_cast<float>(perfCount)) / 1000.0f,
+                              static_cast<unsigned>(ESP.getFreeHeap()));
+                perfLogged = true;
+            }
+        }
+    }
 }
 
 void doAction() {
@@ -400,5 +431,5 @@ void loop() {
     }
 
     if (dirty) drawScene();
-    delay(10);
+    delay(1);
 }

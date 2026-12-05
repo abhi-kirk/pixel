@@ -39,9 +39,11 @@
       border-radius: 10px;
       padding: 10px 8px;
       font: inherit;
+      cursor: pointer;
     }
-    button:active { background: #3d342c; }
+    button:active, button.active { background: #4a3c30; }
     #readout { margin-top: 16px; min-height: 3em; }
+    #frame { color: #c8bfb4; font-variant-numeric: tabular-nums; }
     strong { font-weight: 600; }
   </style>
 </head>
@@ -58,7 +60,7 @@
       <button id="press" type="button">Press</button>
       <button id="sleep" type="button">Sleep</button>
     </div>
-    <label for="speed">Speed <span id="speed-val">1.0×</span></label>
+    <label for="speed">Speed <span id="speed-val">1.00×</span></label>
     <input id="speed" type="range" min="0.25" max="2" step="0.25" value="1">
     <label>Window</label>
     <div class="row" id="skies"></div>
@@ -69,13 +71,33 @@
   <script>
     const SIZE = 240;
     const CAT = { x: 34, y: 89, w: 156, h: 133 };
+    const WIN = { x: 15, y: 7, w: 75, h: 80, cx: 52, cy: 47, rx: 37, ry: 40 };
     const ZONES = [
-      { name: "window", x: 78, y: 78, r: 52 },
+      { name: "window", x: WIN.cx, y: WIN.cy, r: 44 },
       { name: "plant", x: 196, y: 108, r: 36 },
-      { name: "bowl", x: 48, y: 188, r: 28 },
+      { name: "bowl", x: 34, y: 150, r: 28 },
       { name: "cat", x: CAT.x + CAT.w / 2, y: CAT.y + CAT.h / 2, r: 54 },
     ];
     const ACTIONS = ["Feed", "Play", "Focus", "Lamp"];
+    const SKIES = ["clear", "cloud", "rain", "snow", "dusk", "night"];
+
+    const rainDrops = Array.from({ length: 16 }, (_, i) => ({
+      x: (i * 19) % WIN.w,
+      y: (i * 29) % WIN.h,
+      speed: 70 + (i % 4) * 18,
+      len: 6 + (i % 3) * 3,
+    }));
+    const snowFlakes = Array.from({ length: 16 }, (_, i) => ({
+      x: (i * 23) % WIN.w,
+      y: (i * 17) % WIN.h,
+      speed: 14 + (i % 4) * 5,
+      r: i % 3 === 0 ? 1.5 : 1.0,
+      phase: i * 0.9,
+    }));
+    const stars = [
+      { x: 28, y: 24, p: 0.0 }, { x: 40, y: 18, p: 1.1 }, { x: 70, y: 24, p: 2.2 },
+      { x: 76, y: 40, p: 3.3 }, { x: 30, y: 44, p: 4.4 }, { x: 64, y: 48, p: 5.5 },
+    ];
 
     const canvas = document.getElementById("dial");
     const ctx = canvas.getContext("2d");
@@ -84,19 +106,12 @@
     let asleep = false;
     let speed = 1;
     let showZones = false;
-    let lastHit = "none";
-    const SKIES = ["clear", "cloud", "rain", "snow", "dusk", "night"];
     let sky = "clear";
-    let exteriors = {};
-    let shell = null;
-    let bowl = null;
-    let plant = null;
-    let idle = null;
-    let breathIndex = 0;
-    let breathElapsed = 0;
+    let windows = {};
+    let idleFrames = [];
+    let idleFps = 15;
+    let clipTime = 0;
     let lastDraw = 0;
-    let blinkUntil = 0;
-    let nextBlink = 0;
 
     function say(line) {
       readout.innerHTML = `<strong>${ACTIONS[action]}</strong><br>${asleep ? "Sleeping" : "Awake"} · ${line}`;
@@ -118,9 +133,7 @@
       let best = null;
       let bestD = Infinity;
       for (const zone of ZONES) {
-        const zx = x - zone.x;
-        const zy = y - zone.y;
-        const d = Math.hypot(zx, zy);
+        const d = Math.hypot(x - zone.x, y - zone.y);
         if (d <= zone.r && d < bestD) {
           best = zone.name;
           bestD = d;
@@ -129,7 +142,48 @@
       return best || "room";
     }
 
+    function drawWeatherMotion(t) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(WIN.cx, WIN.cy, WIN.rx - 2, WIN.ry - 2, 0, 0, Math.PI * 2);
+      ctx.clip();
+
+      if (sky === "rain") {
+        ctx.strokeStyle = "rgba(190, 222, 255, 0.78)";
+        ctx.lineWidth = 1.1;
+        for (const d of rainDrops) {
+          const y = (d.y + t * d.speed) % (WIN.h + 12) - 6;
+          const x = (d.x - t * d.speed * 0.28 + WIN.w * 20) % WIN.w;
+          ctx.beginPath();
+          ctx.moveTo(WIN.x + x, WIN.y + y);
+          ctx.lineTo(WIN.x + x - d.len / 3, WIN.y + y + d.len);
+          ctx.stroke();
+        }
+      } else if (sky === "snow") {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+        for (const s of snowFlakes) {
+          const y = (s.y + t * s.speed) % (WIN.h + 8) - 4;
+          const x = (s.x + Math.sin(t * 1.4 + s.phase) * 5 + WIN.w) % WIN.w;
+          ctx.beginPath();
+          ctx.arc(WIN.x + x, WIN.y + y, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (sky === "night") {
+        for (const st of stars) {
+          if (Math.sin(t * 2.2 + st.p) > 0.1) {
+            ctx.fillStyle = "#fff8d7";
+            ctx.fillRect(st.x, st.y, 2, 2);
+          }
+        }
+      }
+      ctx.restore();
+    }
+
     function draw(now) {
+      const dt = lastDraw ? Math.min(50, now - lastDraw) : 0;
+      lastDraw = now;
+      if (!asleep) clipTime += (dt / 1000) * speed;
+
       ctx.clearRect(0, 0, SIZE, SIZE);
       ctx.save();
       ctx.beginPath();
@@ -137,44 +191,16 @@
       ctx.clip();
       ctx.fillStyle = "#1c140f";
       ctx.fillRect(0, 0, SIZE, SIZE);
-      if (exteriors[sky]) ctx.drawImage(exteriors[sky], 0, 0, SIZE, SIZE);
-      if (shell) ctx.drawImage(shell, 0, 0, SIZE, SIZE);
-      if (bowl) ctx.drawImage(bowl, 0, 0, SIZE, SIZE);
-      if (idle) {
-        const dt = lastDraw ? Math.min(50, now - lastDraw) : 0;
-        lastDraw = now;
-        if (!nextBlink) nextBlink = now + 3400;
-        if (asleep) {
-          breathIndex = 0;
-          breathElapsed = 0;
-        } else {
-          breathElapsed += dt * speed;
-          if (breathElapsed >= idle.frames[breathIndex].duration) {
-            breathElapsed = 0;
-            breathIndex = (breathIndex + 1) % idle.breathCount;
-          }
-          if (now >= nextBlink) {
-            blinkUntil = now + 140;
-            nextBlink = now + 2800 + Math.random() * 2200;
-          }
-        }
-        const blinking = !asleep && idle.blinkFrom != null && now < blinkUntil;
-        const index = asleep
-          ? idle.sleepIndex
-          : breathIndex + (blinking ? idle.blinkFrom : 0);
-        const frame = idle.frames[index];
-        const bottom = 222;
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(
-          idle.image,
-          frame.frame.x, frame.frame.y, frame.frame.w, frame.frame.h,
-          CAT.x, bottom - frame.frame.h, frame.frame.w, frame.frame.h,
-        );
-        ctx.imageSmoothingEnabled = true;
+
+      if (idleFrames.length) {
+        const index = asleep ? 0 : Math.floor(clipTime * idleFps) % idleFrames.length;
+        ctx.drawImage(idleFrames[index], 0, 0, SIZE, SIZE);
+        if (windows[sky]) ctx.drawImage(windows[sky], 0, 0, SIZE, SIZE);
+        drawWeatherMotion(now / 1000);
         document.getElementById("frame").textContent =
-          asleep ? "sleep" : `breath ${breathIndex}${blinking ? " · blink" : ""}`;
+          asleep ? "sleep (rest pose)" : `idle ${index + 1} / ${idleFrames.length}`;
       }
-      if (plant) ctx.drawImage(plant, 0, 0, SIZE, SIZE);
+
       if (showZones) {
         ctx.globalAlpha = 0.35;
         for (const zone of ZONES) {
@@ -193,8 +219,7 @@
       const rect = canvas.getBoundingClientRect();
       const x = (event.clientX - rect.left) * (SIZE / rect.width);
       const y = (event.clientY - rect.top) * (SIZE / rect.height);
-      lastHit = hitZone(x, y) || "outside";
-      say(`touch ${lastHit}`);
+      say(`touch ${hitZone(x, y) || "outside"}`);
     });
 
     document.getElementById("ccw").onclick = () => {
@@ -219,43 +244,39 @@
     };
 
     const skyRow = document.getElementById("skies");
+    const skyButtons = {};
     for (const name of SKIES) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = name;
+      if (name === sky) button.classList.add("active");
       button.onclick = () => {
         sky = name;
+        for (const k of SKIES) skyButtons[k].classList.toggle("active", k === sky);
         say(name);
       };
+      skyButtons[name] = button;
       skyRow.appendChild(button);
     }
 
     say("ready");
     requestAnimationFrame(draw);
-    Promise.all([
-      ...SKIES.map((name) => load(`../art/layers/exterior-${name}.png`).then((img) => [name, img])),
-      load("../art/layers/shell.png"),
-      load("../art/layers/bowl.png"),
-      load("../art/layers/plant.png"),
-      load("../art/anim/idle.png"),
-      fetch("../art/anim/idle.json").then((response) => response.json()),
-    ]).then((loaded) => {
-      const data = loaded.at(-1);
-      const breath = data.meta.frameTags.find((tag) => tag.name === "breath");
-      const sleep = data.meta.frameTags.find((tag) => tag.name === "sleep");
-      const blink = data.meta.frameTags.find((tag) => tag.name === "blink");
-      idle = {
-        image: loaded.at(-2),
-        frames: data.frames,
-        breathCount: breath.to - breath.from + 1,
-        sleepIndex: sleep ? sleep.from : 0,
-        blinkFrom: blink ? blink.from : null,
-      };
-      plant = loaded.at(-3);
-      bowl = loaded.at(-4);
-      shell = loaded.at(-5);
-      for (const item of loaded.slice(0, SKIES.length)) exteriors[item[0]] = item[1];
-    }).catch(() => say("art failed to load"));
+    fetch("../art/anim/idle/meta.json")
+      .then((r) => r.json())
+      .then((meta) => {
+        idleFps = meta.fps || 15;
+        return Promise.all([
+          ...SKIES.map((name) => load(`../art/layers/window-${name}.png`).then((img) => [name, img])),
+          ...Array.from({ length: meta.count }, (_, i) =>
+            load(`../art/anim/idle/f${String(i).padStart(3, "0")}.jpg`)
+          ),
+        ]);
+      })
+      .then((loaded) => {
+        for (const item of loaded.slice(0, SKIES.length)) windows[item[0]] = item[1];
+        idleFrames = loaded.slice(SKIES.length);
+      })
+      .catch(() => say("art failed to load"));
   </script>
 </body>
 </html>
