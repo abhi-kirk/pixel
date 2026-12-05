@@ -30,7 +30,7 @@
     p { margin: 0 0 16px; color: #c8bfb4; }
     label { display: block; margin: 14px 0 6px; }
     input[type="range"] { width: 100%; }
-    .row { display: flex; gap: 8px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
     button {
       flex: 1;
       background: #2a241f;
@@ -60,6 +60,8 @@
     </div>
     <label for="speed">Speed <span id="speed-val">1.0×</span></label>
     <input id="speed" type="range" min="0.25" max="2" step="0.25" value="1">
+    <label>Window</label>
+    <div class="row" id="skies"></div>
     <label><input id="zones" type="checkbox"> Show touch zones</label>
     <div id="readout"></div>
   </aside>
@@ -82,7 +84,10 @@
     let speed = 1;
     let showZones = false;
     let lastHit = "none";
-    let room = null;
+    const SKIES = ["clear", "cloud", "rain", "snow", "dusk", "night"];
+    let sky = "clear";
+    let exteriors = {};
+    let shell = null;
     let cat = null;
 
     function say(line) {
@@ -139,9 +144,10 @@
       ctx.beginPath();
       ctx.arc(120, 120, 120, 0, Math.PI * 2);
       ctx.clip();
-      if (room) ctx.drawImage(room, 0, 0, SIZE, SIZE);
-      else ctx.fillStyle = "#1c140f";
-      if (!room) ctx.fillRect(0, 0, SIZE, SIZE);
+      ctx.fillStyle = "#1c140f";
+      ctx.fillRect(0, 0, SIZE, SIZE);
+      if (exteriors[sky]) ctx.drawImage(exteriors[sky], 0, 0, SIZE, SIZE);
+      if (shell) ctx.drawImage(shell, 0, 0, SIZE, SIZE);
       if (cat) {
         const bob = asleep ? 0 : (Math.floor(now / (450 / speed)) % 2);
         ctx.drawImage(cat, CAT.x, CAT.y - bob, CAT.w, CAT.h);
@@ -189,10 +195,29 @@
       showZones = event.target.checked;
     };
 
+    const skyRow = document.getElementById("skies");
+    for (const name of SKIES) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      button.onclick = () => {
+        sky = name;
+        say(name);
+      };
+      skyRow.appendChild(button);
+    }
+
     say("ready");
     requestAnimationFrame(draw);
-    Promise.all([load("../art/room.jpg"), load("../art/cat.jpg")]).then(([roomImg, catImg]) => {
-      room = roomImg;
+    Promise.all([
+      ...SKIES.map((name) => load(`../art/layers/exterior-${name}.png`).then((img) => [name, img])),
+      load("../art/layers/shell.png"),
+      load("../art/cat.jpg"),
+    ]).then((loaded) => {
+      const shellImg = loaded.at(-2);
+      const catImg = loaded.at(-1);
+      for (const item of loaded.slice(0, SKIES.length)) exteriors[item[0]] = item[1];
+      shell = shellImg;
       cat = keyMagenta(catImg);
     }).catch(() => say("art failed to load"));
   </script>
