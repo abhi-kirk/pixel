@@ -88,6 +88,8 @@
     let sky = "clear";
     let exteriors = {};
     let shell = null;
+    let bowl = null;
+    let plant = null;
     let cat = null;
 
     function say(line) {
@@ -152,6 +154,8 @@
         const bob = asleep ? 0 : (Math.floor(now / (450 / speed)) % 2);
         ctx.drawImage(cat, CAT.x, CAT.y - bob, CAT.w, CAT.h);
       }
+      if (bowl) ctx.drawImage(bowl, 0, 0, SIZE, SIZE);
+      if (plant) ctx.drawImage(plant, 0, 0, SIZE, SIZE);
       if (showZones) {
         ctx.globalAlpha = 0.35;
         for (const zone of ZONES) {
@@ -212,9 +216,13 @@
     Promise.all([
       ...SKIES.map((name) => load(`../art/layers/exterior-${name}.png`).then((img) => [name, img])),
       load("../art/layers/shell.png"),
+      load("../art/layers/bowl.png"),
+      load("../art/layers/plant.png"),
       load("../art/cat.jpg"),
     ]).then((loaded) => {
-      const shellImg = loaded.at(-2);
+      const shellImg = loaded.at(-4);
+      bowl = loaded.at(-3);
+      plant = loaded.at(-2);
       const catImg = loaded.at(-1);
       for (const item of loaded.slice(0, SKIES.length)) exteriors[item[0]] = item[1];
       shell = shellImg;
