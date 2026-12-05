@@ -7,6 +7,7 @@
 #include <DNSServer.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include <time.h>
 
 namespace {
 
@@ -59,6 +60,48 @@ void radioOff() {
     WiFi.mode(WIFI_OFF);
 }
 
+bool setRtcFromNtp(int tzOffsetSec, bool alreadySynced) {
+    // The RTC is copied into the system clock at boot, so a year check alone
+    // accepts local time before SNTP replies. Wait until the clock jumps.
+    time_t before = 0;
+    time(&before);
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+    uint32_t start = millis();
+    time_t now = before;
+    bool fresh = false;
+    while (millis() - start < 8000) {
+        time(&now);
+        long long jump = static_cast<long long>(now) - static_cast<long long>(before);
+        if (jump < 0) jump = -jump;
+        if (now > 1700000000 && jump > 30) {
+            fresh = true;
+            break;
+        }
+        delay(50);
+    }
+    if (!fresh && alreadySynced && before > 1700000000) {
+        time(&now);
+        long long jump = static_cast<long long>(now) - static_cast<long long>(before);
+        if (jump < 0) jump = -jump;
+        fresh = jump <= 30;
+    }
+    if (!fresh) {
+        Serial.println("[wifi] ntp failed");
+        return false;
+    }
+    now += tzOffsetSec;
+    struct tm local;
+    gmtime_r(&now, &local);
+    if (!M5Dial.Rtc.setDateTime(&local)) {
+        Serial.println("[wifi] rtc write failed");
+        return false;
+    }
+    Serial.printf("[wifi] clock %04d-%02d-%02d %02d:%02d:%02d tz=%d\n",
+                  local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                  local.tm_hour, local.tm_min, local.tm_sec, tzOffsetSec);
+    return true;
+}
+
 void drawPortal(const char* detail) {
     auto& display = M5Dial.Display;
     display.fillScreen(TFT_BLACK);
@@ -87,6 +130,34 @@ String loadPass() {
     String pass = prefs.getString("pass", "");
     prefs.end();
     return pass;
+}
+
+bool zoneOk(const String& zone) {
+    if (zone.length() < 3 || zone.length() > 48 || zone.indexOf('/') < 0) return false;
+    for (unsigned i = 0; i < zone.length(); ++i) {
+        char c = zone[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '-' || c == '+';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+String urlEncode(const String& in) {
+    String out;
+    const char* hex = "0123456789ABCDEF";
+    for (unsigned i = 0; i < in.length(); ++i) {
+        unsigned char c = static_cast<unsigned char>(in[i]);
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 0xF];
+        }
+    }
+    return out;
 }
 
 }  // namespace
@@ -156,6 +227,18 @@ void netPortal() {
         prefs.putString("pass", pass);
         prefs.remove("lat");
         prefs.remove("lon");
+        String zone = server.arg("zone");
+        zone.trim();
+        String tzArg = server.arg("tz");
+        tzArg.trim();
+        if (zoneOk(zone)) {
+            prefs.putString("zone", zone);
+            Serial.printf("[wifi] zone %s\n", zone.c_str());
+        }
+        if (tzArg.length()) {
+            prefs.putInt("tz", tzArg.toInt());
+            prefs.putBool("tzPhone", true);
+        }
         prefs.end();
         Serial.printf("[wifi] saved ssid=%s\n", ssid.c_str());
         server.send(200, "text/html",
@@ -187,7 +270,11 @@ void netPortal() {
                 "<input name=custom placeholder=\"Network name\" autocapitalize=none autocorrect=off>"
                 "<label>Password</label>"
                 "<input name=pass type=password autocomplete=current-password>"
-                "<button type=submit>Save</button></form></body></html>";
+                "<input type=hidden name=tz id=tz><input type=hidden name=zone id=zone>"
+                "<button type=submit>Save</button></form>"
+                "<script>document.getElementById('tz').value=String(-new Date().getTimezoneOffset()*60);"
+                "try{document.getElementById('zone').value=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}</script>"
+                "</body></html>";
         server.send(200, "text/html", page);
     };
 
@@ -205,7 +292,7 @@ void netPortal() {
     }
 }
 
-bool netFetch(Sky* sky) {
+bool netFetch(Sky* sky, bool* clockSynced) {
     String ssid = loadSsid();
     String pass = loadPass();
     if (ssid.isEmpty()) return false;
@@ -221,27 +308,37 @@ bool netFetch(Sky* sky) {
     float lat = prefs.getFloat("lat", 0);
     float lon = prefs.getFloat("lon", 0);
     bool havePlace = prefs.isKey("lat") && prefs.isKey("lon");
+    bool haveTz = prefs.isKey("tz");
+    bool tzPhone = prefs.getBool("tzPhone", false);
+    String zone = prefs.getString("zone", "");
+    bool namedZone = zoneOk(zone);
 
-    if (!havePlace) {
+    if (!havePlace || !haveTz) {
         HTTPClient http;
         http.setTimeout(8000);
         http.setUserAgent("PixelDial/1.0");
-        if (http.begin("http://ip-api.com/json/?fields=status,lat,lon")) {
+        if (http.begin("http://ip-api.com/json/?fields=status,lat,lon,offset")) {
             int code = http.GET();
             String body = http.getString();
             http.end();
             float foundLat = 0;
             float foundLon = 0;
+            float foundOffset = 0;
             if (code == 200 && body.indexOf("success") >= 0 &&
                 readNumber(body, "\"lat\"", &foundLat) &&
                 readNumber(body, "\"lon\"", &foundLon) &&
+                readNumber(body, "\"offset\"", &foundOffset) &&
                 foundLat >= -90 && foundLat <= 90 && foundLon >= -180 && foundLon <= 180) {
                 lat = foundLat;
                 lon = foundLon;
                 prefs.putFloat("lat", lat);
                 prefs.putFloat("lon", lon);
                 havePlace = true;
-                Serial.printf("[wifi] place %.3f,%.3f\n", lat, lon);
+                if (!tzPhone && !namedZone) {
+                    prefs.putInt("tz", static_cast<int>(foundOffset));
+                    haveTz = true;
+                }
+                Serial.printf("[wifi] place %.3f,%.3f tz=%d\n", lat, lon, static_cast<int>(foundOffset));
             } else {
                 Serial.printf("[wifi] place lookup failed %d\n", code);
             }
@@ -253,7 +350,8 @@ bool netFetch(Sky* sky) {
         String url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(lat, 4) +
                      "&longitude=" + String(lon, 4) +
                      "&current=temperature_2m,weather_code,wind_speed_10m"
-                     "&temperature_unit=fahrenheit&wind_speed_unit=kmh";
+                     "&temperature_unit=fahrenheit&wind_speed_unit=kmh&timezone=" +
+                     (namedZone ? urlEncode(zone) : String("auto"));
         WiFiClientSecure client;
         client.setInsecure();
         HTTPClient http;
@@ -280,6 +378,11 @@ bool netFetch(Sky* sky) {
                 prefs.putInt("tempF", sky->tempF);
                 prefs.putInt("code", sky->code);
                 prefs.putInt("wind", sky->windKmh);
+                float offset = 0;
+                if ((namedZone || !tzPhone) && readNumber(body, "\"utc_offset_seconds\"", &offset)) {
+                    prefs.putInt("tz", static_cast<int>(offset));
+                    haveTz = true;
+                }
                 updated = true;
                 Serial.printf("[wifi] sky %dF code=%d wind=%d\n", sky->tempF, sky->code, sky->windKmh);
             } else {
@@ -287,7 +390,19 @@ bool netFetch(Sky* sky) {
             }
         }
     }
+    int tzOffset = prefs.getInt("tz", 0);
+    bool alreadySynced = prefs.getBool("ntpOk", false);
     prefs.end();
+
+    bool synced = false;
+    if (haveTz) synced = setRtcFromNtp(tzOffset, alreadySynced);
+    if (synced) {
+        Preferences mark;
+        mark.begin(kNs, false);
+        mark.putBool("ntpOk", true);
+        mark.end();
+    }
+    if (clockSynced) *clockSynced = synced;
     radioOff();
     return updated;
 }

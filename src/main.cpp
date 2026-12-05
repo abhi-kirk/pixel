@@ -1,5 +1,6 @@
 #include <M5Dial.h>
 #include <Preferences.h>
+#include <cstring>
 
 #include "gfx/sprites.h"
 #include "net.h"
@@ -95,6 +96,25 @@ void applyDecay(int minutes) {
     }
 }
 
+void adoptClock(const char* why) {
+    m5::rtc_datetime_t clock = M5Dial.Rtc.getDateTime();
+    if (!clock.isValid() || clock.date.year < 2024) {
+        Serial.printf("[clock] %s unread\n", why);
+        return;
+    }
+    int32_t epoch = epochMinutes(clock);
+    int32_t delta = lastEpoch > 0 ? epoch - lastEpoch : 0;
+    // A network sync corrects the clock. Unplugged time is counted from the RTC at boot.
+    if (strcmp(why, "rtc") == 0 && delta > 0) applyDecay(delta);
+    lastEpoch = epoch;
+    saveStats();
+    Serial.printf("[clock] %s %04d-%02d-%02d %02d:%02d:%02d %+ldm\n",
+                  why,
+                  clock.date.year, clock.date.month, clock.date.date,
+                  clock.time.hours, clock.time.minutes, clock.time.seconds,
+                  static_cast<long>(delta));
+}
+
 void loadStats() {
     hunger = prefs.getUChar("hunger", hunger);
     energy = prefs.getUChar("energy", energy);
@@ -103,25 +123,7 @@ void loadStats() {
     brightness = prefs.getUChar("bright", brightness);
     asleep = prefs.getBool("asleep", false);
     lastEpoch = prefs.getInt("epoch", 0);
-
-    m5::rtc_datetime_t now = M5Dial.Rtc.getDateTime();
-    if (!now.isValid() || now.date.year < 2024) {
-        m5::rtc_datetime_t set;
-        set.date.year = 2026;
-        set.date.month = 12;
-        set.date.date = 4;
-        set.date.weekDay = 5;
-        set.time.hours = 7;
-        set.time.minutes = 0;
-        set.time.seconds = 0;
-        M5Dial.Rtc.setDateTime(set);
-        now = M5Dial.Rtc.getDateTime();
-    }
-    if (now.isValid()) {
-        int32_t epoch = epochMinutes(now);
-        if (lastEpoch > 0) applyDecay(epoch - lastEpoch);
-        lastEpoch = epoch;
-    }
+    adoptClock("rtc");
 }
 
 void drawArcs() {
@@ -195,10 +197,27 @@ void drawScene() {
             drawLabel("Sleep");
         } else if (millis() < wheelUntil) {
             drawLabel(kActionName[action]);
-        } else if (sky.known) {
-            char temp[8];
-            snprintf(temp, sizeof(temp), "%dF", sky.tempF);
-            drawLabel(temp);
+        } else {
+            char clockLabel[16] = "";
+            m5::rtc_datetime_t shown = M5Dial.Rtc.getDateTime();
+            if (shown.isValid() && shown.date.year >= 2024) {
+                int hour = shown.time.hours;
+                const char* suffix = hour >= 12 ? "pm" : "am";
+                hour %= 12;
+                if (hour == 0) hour = 12;
+                snprintf(clockLabel, sizeof(clockLabel), "%d:%02d%s", hour, shown.time.minutes, suffix);
+            }
+            if (clockLabel[0] && sky.known) {
+                char both[24];
+                snprintf(both, sizeof(both), "%s  %dF", clockLabel, sky.tempF);
+                drawLabel(both);
+            } else if (clockLabel[0]) {
+                drawLabel(clockLabel);
+            } else if (sky.known) {
+                char temp[8];
+                snprintf(temp, sizeof(temp), "%dF", sky.tempF);
+                drawLabel(temp);
+            }
         }
     }
     canvas.pushSprite(&M5Dial.Display, 0, 0);
@@ -389,6 +408,13 @@ void loop() {
         dirty = true;
     }
 
+    m5::rtc_datetime_t face = M5Dial.Rtc.getDateTime();
+    static int lastShownMinute = -1;
+    if (face.isValid() && face.time.minutes != lastShownMinute) {
+        lastShownMinute = face.time.minutes;
+        dirty = true;
+    }
+
     bool skyMoves = skyRaining(sky) || skySnowing(sky) || (sky.known && sky.windKmh > 25);
     static uint32_t lastSkyDraw = 0;
     if (skyMoves && nowMs - lastSkyDraw > 80) {
@@ -398,7 +424,12 @@ void loop() {
 
     if (!focusing && nowMs >= nextWeather) {
         nextWeather = nowMs + kWeatherMs;
-        if (netFetch(&sky)) dirty = true;
+        bool clockSynced = false;
+        if (netFetch(&sky, &clockSynced)) dirty = true;
+        if (clockSynced) {
+            adoptClock("ntp");
+            dirty = true;
+        }
     }
 
     if (dirty) drawScene();

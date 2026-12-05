@@ -12,6 +12,6 @@ struct Sky {
 bool netHasWifi();
 void netLoad(Sky* sky);
 void netPortal();
-bool netFetch(Sky* sky);
+bool netFetch(Sky* sky, bool* clockSynced);
 bool skyRaining(const Sky& sky);
 bool skySnowing(const Sky& sky);
