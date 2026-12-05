@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pixel player</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      gap: 28px;
+      align-items: center;
+      justify-content: center;
+      background: #14110e;
+      color: #f4efe8;
+      font: 15px/1.4 ui-sans-serif, system-ui, sans-serif;
+    }
+    canvas {
+      width: 480px;
+      height: 480px;
+      border-radius: 50%;
+      background: #000;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    aside { width: 240px; }
+    h1 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
+    p { margin: 0 0 16px; color: #c8bfb4; }
+    label { display: block; margin: 14px 0 6px; }
+    input[type="range"] { width: 100%; }
+    .row { display: flex; gap: 8px; }
+    button {
+      flex: 1;
+      background: #2a241f;
+      color: inherit;
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 8px;
+      font: inherit;
+    }
+    button:active { background: #3d342c; }
+    #readout { margin-top: 16px; min-height: 3em; }
+    strong { font-weight: 600; }
+  </style>
+</head>
+<body>
+  <canvas id="dial" width="240" height="240" aria-label="Pixel dial preview"></canvas>
+  <aside>
+    <h1>Pixel player</h1>
+    <p>240-pixel circle. Clicks are touch. The knob cycles the care actions.</p>
+    <div class="row">
+      <button id="ccw" type="button">Knob left</button>
+      <button id="cw" type="button">Knob right</button>
+    </div>
+    <div class="row" style="margin-top: 8px">
+      <button id="press" type="button">Press</button>
+      <button id="sleep" type="button">Sleep</button>
+    </div>
+    <label for="speed">Speed <span id="speed-val">1.0×</span></label>
+    <input id="speed" type="range" min="0.25" max="2" step="0.25" value="1">
+    <label><input id="zones" type="checkbox"> Show touch zones</label>
+    <div id="readout"></div>
+  </aside>
+  <script>
+    const SIZE = 240;
+    const CAT = { x: 34, y: 89, w: 156, h: 133 };
+    const ZONES = [
+      { name: "window", x: 78, y: 78, r: 52 },
+      { name: "plant", x: 196, y: 108, r: 36 },
+      { name: "bowl", x: 48, y: 188, r: 28 },
+      { name: "cat", x: CAT.x + CAT.w / 2, y: CAT.y + CAT.h / 2, r: 54 },
+    ];
+    const ACTIONS = ["Feed", "Play", "Focus", "Lamp"];
+
+    const canvas = document.getElementById("dial");
+    const ctx = canvas.getContext("2d");
+    const readout = document.getElementById("readout");
+    let action = 0;
+    let asleep = false;
+    let speed = 1;
+    let showZones = false;
+    let lastHit = "none";
+    let room = null;
+    let cat = null;
+
+    function say(line) {
+      readout.innerHTML = `<strong>${ACTIONS[action]}</strong><br>${asleep ? "Sleeping" : "Awake"} · ${line}`;
+    }
+
+    function keyMagenta(img) {
+      const off = document.createElement("canvas");
+      off.width = img.width;
+      off.height = img.height;
+      const octx = off.getContext("2d");
+      octx.drawImage(img, 0, 0);
+      const data = octx.getImageData(0, 0, off.width, off.height);
+      const px = data.data;
+      const corner = [px[0], px[1], px[2]];
+      for (let i = 0; i < px.length; i += 4) {
+        const d = Math.abs(px[i] - corner[0]) + Math.abs(px[i + 1] - corner[1]) + Math.abs(px[i + 2] - corner[2]);
+        if (d <= 90) px[i + 3] = 0;
+      }
+      octx.putImageData(data, 0, 0);
+      return off;
+    }
+
+    function load(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = src;
+      });
+    }
+
+    function hitZone(x, y) {
+      const dx = x - 120;
+      const dy = y - 120;
+      if (dx * dx + dy * dy > 120 * 120) return null;
+      let best = null;
+      let bestD = Infinity;
+      for (const zone of ZONES) {
+        const zx = x - zone.x;
+        const zy = y - zone.y;
+        const d = Math.hypot(zx, zy);
+        if (d <= zone.r && d < bestD) {
+          best = zone.name;
+          bestD = d;
+        }
+      }
+      return best || "room";
+    }
+
+    function draw(now) {
+      ctx.clearRect(0, 0, SIZE, SIZE);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(120, 120, 120, 0, Math.PI * 2);
+      ctx.clip();
+      if (room) ctx.drawImage(room, 0, 0, SIZE, SIZE);
+      else ctx.fillStyle = "#1c140f";
+      if (!room) ctx.fillRect(0, 0, SIZE, SIZE);
+      if (cat) {
+        const bob = asleep ? 0 : (Math.floor(now / (450 / speed)) % 2);
+        ctx.drawImage(cat, CAT.x, CAT.y - bob, CAT.w, CAT.h);
+      }
+      if (showZones) {
+        ctx.globalAlpha = 0.35;
+        for (const zone of ZONES) {
+          ctx.beginPath();
+          ctx.fillStyle = zone.name === "cat" ? "#e7a15a" : "#8fd3c8";
+          ctx.arc(zone.x, zone.y, zone.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+      requestAnimationFrame(draw);
+    }
+
+    canvas.addEventListener("pointerdown", (event) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = (event.clientX - rect.left) * (SIZE / rect.width);
+      const y = (event.clientY - rect.top) * (SIZE / rect.height);
+      lastHit = hitZone(x, y) || "outside";
+      say(`touch ${lastHit}`);
+    });
+
+    document.getElementById("ccw").onclick = () => {
+      action = (action + ACTIONS.length - 1) % ACTIONS.length;
+      say("knob left");
+    };
+    document.getElementById("cw").onclick = () => {
+      action = (action + 1) % ACTIONS.length;
+      say("knob right");
+    };
+    document.getElementById("press").onclick = () => say(`press ${ACTIONS[action]}`);
+    document.getElementById("sleep").onclick = () => {
+      asleep = !asleep;
+      say(asleep ? "sleep on" : "sleep off");
+    };
+    document.getElementById("speed").oninput = (event) => {
+      speed = Number(event.target.value);
+      document.getElementById("speed-val").textContent = `${speed.toFixed(2)}×`;
+    };
+    document.getElementById("zones").onchange = (event) => {
+      showZones = event.target.checked;
+    };
+
+    say("ready");
+    requestAnimationFrame(draw);
+    Promise.all([load("../art/room.jpg"), load("../art/cat.jpg")]).then(([roomImg, catImg]) => {
+      room = roomImg;
+      cat = keyMagenta(catImg);
+    }).catch(() => say("art failed to load"));
+  </script>
+</body>
+</html>
