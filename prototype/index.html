@@ -91,26 +91,10 @@
     let bowl = null;
     let plant = null;
     let cat = null;
+    let tail = null;
 
     function say(line) {
       readout.innerHTML = `<strong>${ACTIONS[action]}</strong><br>${asleep ? "Sleeping" : "Awake"} · ${line}`;
-    }
-
-    function keyMagenta(img) {
-      const off = document.createElement("canvas");
-      off.width = img.width;
-      off.height = img.height;
-      const octx = off.getContext("2d");
-      octx.drawImage(img, 0, 0);
-      const data = octx.getImageData(0, 0, off.width, off.height);
-      const px = data.data;
-      const corner = [px[0], px[1], px[2]];
-      for (let i = 0; i < px.length; i += 4) {
-        const d = Math.abs(px[i] - corner[0]) + Math.abs(px[i + 1] - corner[1]) + Math.abs(px[i + 2] - corner[2]);
-        if (d <= 90) px[i + 3] = 0;
-      }
-      octx.putImageData(data, 0, 0);
-      return off;
     }
 
     function load(src) {
@@ -153,6 +137,11 @@
       if (cat) {
         const bob = asleep ? 0 : (Math.floor(now / (450 / speed)) % 2);
         ctx.drawImage(cat, CAT.x, CAT.y - bob, CAT.w, CAT.h);
+      }
+      if (tail) {
+        const bob = asleep ? 0 : (Math.floor(now / (450 / speed)) % 2);
+        const sway = asleep ? 0 : Math.round(Math.sin(now / (700 / speed)) * 2);
+        ctx.drawImage(tail, CAT.x + sway, CAT.y - bob, CAT.w, CAT.h);
       }
       if (bowl) ctx.drawImage(bowl, 0, 0, SIZE, SIZE);
       if (plant) ctx.drawImage(plant, 0, 0, SIZE, SIZE);
@@ -218,15 +207,16 @@
       load("../art/layers/shell.png"),
       load("../art/layers/bowl.png"),
       load("../art/layers/plant.png"),
-      load("../art/cat.jpg"),
+      load("../art/layers/cat-body.png"),
+      load("../art/layers/tail.png"),
     ]).then((loaded) => {
-      const shellImg = loaded.at(-4);
-      bowl = loaded.at(-3);
-      plant = loaded.at(-2);
-      const catImg = loaded.at(-1);
+      const shellImg = loaded.at(-5);
+      bowl = loaded.at(-4);
+      plant = loaded.at(-3);
+      cat = loaded.at(-2);
+      tail = loaded.at(-1);
       for (const item of loaded.slice(0, SKIES.length)) exteriors[item[0]] = item[1];
       shell = shellImg;
-      cat = keyMagenta(catImg);
     }).catch(() => say("art failed to load"));
   </script>
 </body>
