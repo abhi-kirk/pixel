@@ -1,172 +1,156 @@
 #!/usr/bin/env python3
-"""Build the idle breath sheet in Aseprite JSON.
+"""Bake the idle sheet from the Rive mesh.
 
-The loaf is cropped out of the painting and scaled to 156 pixels wide, which
-is the size the dial showed before the padded sheet. Each frame moves the top
-of the back by whole pixels and leaves the face, paws, and tail where they
-are. A second row is the same breath with the eyelids one pixel thicker.
+The body and the tail are separate paintings. Rive lifts the back and sways
+the tail tip, then this script writes art/anim/idle.png for the player.
+The frame is 164×141: eight pixels of room above the loaf and eight to the
+right, so the rise and the sway stay inside the sheet. The loaf's bottom
+stays on the same floor line as the 156×133 pose.
 
 Run: uv run --with pillow --with numpy python tools/make_idle.py
 """
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+RIVE_DIR = ROOT / "art" / "rive"
 OUT = ROOT / "art" / "anim"
-FRAME_W = 156
-SHIFTS = [0, 2, 2, 4, 4, 4, 2, 2]
-DURATIONS = [220, 100, 100, 110, 280, 110, 100, 100]
+FRAME_W = 164
+FRAME_H = 141
+DURATIONS = [220, 100, 100, 110, 280, 110, 100, 100] * 2
+RED = "FFFF0000"
+BLUE = "FF0000FF"
 
 
-def compose() -> np.ndarray:
-    body = Image.open(ROOT / "art" / "layers" / "cat-body.png").convert("RGBA")
-    tail = Image.open(ROOT / "art" / "layers" / "tail.png").convert("RGBA")
-    cat = Image.new("RGBA", body.size)
-    cat.alpha_composite(body)
-    cat.alpha_composite(tail)
-    arr = np.array(cat)
-    ys, xs = np.where(arr[:, :, 3] > 0)
+def rive_bin() -> str:
+    found = os.environ.get("RIVE") or shutil.which("rive")
+    if found:
+        return found
+    home = Path.home() / ".rive" / "bin" / "rive"
+    if home.exists():
+        return str(home)
+    raise SystemExit("rive is not installed")
+
+
+def crops() -> None:
+    body = np.array(Image.open(ROOT / "art" / "layers" / "cat-body.png").convert("RGBA"))
+    tail = np.array(Image.open(ROOT / "art" / "layers" / "tail.png").convert("RGBA"))
+    both = np.maximum(body[:, :, 3], tail[:, :, 3])
+    ys, xs = np.where(both > 0)
     pad = 8
-    crop = cat.crop(
-        (
-            max(0, int(xs.min()) - pad),
-            max(0, int(ys.min()) - pad),
-            min(cat.width, int(xs.max()) + 1 + pad),
-            min(cat.height, int(ys.max()) + 1 + pad),
-        )
+    x0 = max(0, int(xs.min()) - pad)
+    y0 = max(0, int(ys.min()) - pad)
+    x1 = min(body.shape[1], int(xs.max()) + 1 + pad)
+    y1 = min(body.shape[0], int(ys.max()) + 1 + pad)
+    Image.fromarray(body[y0:y1, x0:x1]).save(RIVE_DIR / "body.png")
+    Image.fromarray(tail[y0:y1, x0:x1]).save(RIVE_DIR / "tail.png")
+
+
+def set_color(value: str) -> None:
+    scene = RIVE_DIR / "scene.rml"
+    text = scene.read_text()
+    start = text.index('colorValue="') + len('colorValue="')
+    end = text.index('"', start)
+    scene.write_text(text[:start] + value + text[end:])
+
+
+def shoot(bin_path: str, color: str, dest: Path, advance_ms: int) -> None:
+    set_color(color)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            bin_path,
+            str(RIVE_DIR),
+            f"--screenshot={dest}",
+            f"--advance={advance_ms}ms",
+            f"--viewport={FRAME_W}x{FRAME_H}",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
     )
-    height = round(crop.size[1] * FRAME_W / crop.size[0])
-    return np.array(crop.resize((FRAME_W, height), Image.Resampling.NEAREST))
 
 
-def breath(src: np.ndarray, shift: int) -> np.ndarray:
-    out = src.copy()
-    if shift == 0:
-        return out
-    height, width = src.shape[:2]
-    for x in range(width):
-        opaque = np.where(src[:, x, 3] > 0)[0]
-        if len(opaque) == 0:
-            continue
-        along = x / width
-        if not 0.52 <= along <= 1.0:
-            continue
-        weight = (along - 0.52) / 0.26
-        weight = max(0.0, min(1.0, weight))
-        weight = weight * weight * (3 - 2 * weight)
-        if along > 0.90:
-            weight *= max(0.0, 1 - (along - 0.90) / 0.12)
-        local = int(round(shift * weight))
-        if local == 0:
-            continue
-        crest = int(opaque[0])
-        band_end = min(crest + 10, height)
-        column = out[:, x].copy()
-        for y in range(crest - local, band_end):
-            source_y = y + local
-            if 0 <= y < height and 0 <= source_y < height:
-                column[y] = src[source_y, x]
-        out[:, x] = column
-    return out
+def unkey(red_path: Path, blue_path: Path) -> Image.Image:
+    red = np.array(Image.open(red_path).convert("RGBA")).astype(np.float32)
+    blue = np.array(Image.open(blue_path).convert("RGBA")).astype(np.float32)
+    coverage = 1.0 - np.clip((red[:, :, 0] - blue[:, :, 0]) / 255.0, 0, 1)
+    out = np.zeros_like(red)
+    solid = coverage > 0.04
+    safe = np.maximum(coverage, 1e-4)
+    out[:, :, 0] = np.where(solid, np.clip(blue[:, :, 0] / safe, 0, 255), 0)
+    out[:, :, 1] = np.where(solid, np.clip(red[:, :, 1] / safe, 0, 255), 0)
+    out[:, :, 2] = np.where(solid, np.clip(red[:, :, 2] / safe, 0, 255), 0)
+    out[:, :, 3] = np.where(solid, np.clip(coverage * 255.0, 0, 255), 0)
+    return Image.fromarray(out.astype(np.uint8), "RGBA")
 
 
-def sleep(src: np.ndarray) -> np.ndarray:
-    """Hold the rest pose with the eye line two pixels thicker."""
-    out = src.copy()
-    height, width = src.shape[:2]
-    x0, x1 = int(width * 0.28), int(width * 0.55)
-    y0, y1 = int(height * 0.34), int(height * 0.50)
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            pixel = src[y, x]
-            if pixel[3] == 0:
-                continue
-            if int(pixel[0]) + int(pixel[1]) + int(pixel[2]) >= 140:
-                continue
-            for step in (1, 2):
-                below = y + step
-                if below < height and out[below, x, 3] > 0:
-                    out[below, x] = pixel
-    return out
-
-
-def blink(src: np.ndarray) -> np.ndarray:
-    """Thicken the closed eye line by one pixel. The nose stays as painted."""
-    out = src.copy()
-    height, width = src.shape[:2]
-    x0, x1 = int(width * 0.28), int(width * 0.55)
-    y0, y1 = int(height * 0.36), int(height * 0.48)
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            pixel = src[y, x]
-            if pixel[3] == 0:
-                continue
-            if int(pixel[0]) + int(pixel[1]) + int(pixel[2]) >= 150:
-                continue
-            below = y + 1
-            if below < height and out[below, x, 3] > 0:
-                out[below, x] = pixel
-    return out
-
-
-def entry(name: str, index: int, row: int, duration: int, frame_h: int) -> dict:
+def entry(name: str, index: int, duration: int) -> dict:
     return {
         "filename": name,
-        "frame": {"x": index * FRAME_W, "y": row * frame_h, "w": FRAME_W, "h": frame_h},
+        "frame": {"x": index * FRAME_W, "y": 0, "w": FRAME_W, "h": FRAME_H},
         "rotated": False,
         "trimmed": False,
-        "spriteSourceSize": {"x": 0, "y": 0, "w": FRAME_W, "h": frame_h},
-        "sourceSize": {"w": FRAME_W, "h": frame_h},
+        "spriteSourceSize": {"x": 0, "y": 0, "w": FRAME_W, "h": FRAME_H},
+        "sourceSize": {"w": FRAME_W, "h": FRAME_H},
         "duration": duration,
     }
 
 
 def main() -> None:
-    src = compose()
-    frame_h = src.shape[0]
-    breathed = [breath(src, shift) for shift in SHIFTS]
-    blinked = [blink(frame) for frame in breathed]
-    asleep = sleep(src)
-    sheet = Image.new("RGBA", (FRAME_W * len(SHIFTS), frame_h * 3))
+    crops()
+    bin_path = rive_bin()
+    work = RIVE_DIR / "build" / "frames"
+    mids = []
+    along = 0
+    for duration in DURATIONS:
+        mids.append(along + duration // 2)
+        along += duration
+
     frames = []
-    for index, frame in enumerate(breathed):
-        sheet.paste(Image.fromarray(frame), (index * FRAME_W, 0))
-        frames.append(entry(f"breath-{index}", index, 0, DURATIONS[index], frame_h))
-    for index, frame in enumerate(blinked):
-        sheet.paste(Image.fromarray(frame), (index * FRAME_W, frame_h))
-        frames.append(entry(f"blink-{index}", index, 1, DURATIONS[index], frame_h))
-    sheet.paste(Image.fromarray(asleep), (0, frame_h * 2))
-    frames.append(entry("sleep", 0, 2, 1000, frame_h))
+    sheet = Image.new("RGBA", (FRAME_W * (len(DURATIONS) + 1), FRAME_H))
+    entries = []
+    for index, mid in enumerate(mids):
+        shoot(bin_path, RED, work / f"r{index:02d}.png", mid)
+        shoot(bin_path, BLUE, work / f"b{index:02d}.png", mid)
+        frame = unkey(work / f"r{index:02d}.png", work / f"b{index:02d}.png")
+        frames.append(frame)
+        sheet.paste(frame, (index * FRAME_W, 0))
+        entries.append(entry(f"breath-{index}", index, DURATIONS[index]))
+
+    shoot(bin_path, RED, work / "r-sleep.png", 0)
+    shoot(bin_path, BLUE, work / "b-sleep.png", 0)
+    asleep = unkey(work / "r-sleep.png", work / "b-sleep.png")
+    sheet.paste(asleep, (len(DURATIONS) * FRAME_W, 0))
+    entries.append(entry("sleep", len(DURATIONS), 1000))
 
     OUT.mkdir(parents=True, exist_ok=True)
     sheet.save(OUT / "idle.png")
+    breath_last = len(DURATIONS) - 1
     data = {
-        "frames": frames,
+        "frames": entries,
         "meta": {
-            "app": "https://www.aseprite.org/",
-            "version": "1.3",
+            "app": "rive",
+            "version": "1.12",
             "image": "idle.png",
             "format": "RGBA8888",
             "size": {"w": sheet.width, "h": sheet.height},
             "scale": "1",
             "frameTags": [
-                {"name": "breath", "from": 0, "to": len(SHIFTS) - 1, "direction": "forward"},
-                {
-                    "name": "blink",
-                    "from": len(SHIFTS),
-                    "to": len(SHIFTS) * 2 - 1,
-                    "direction": "forward",
-                },
-                {"name": "sleep", "from": len(SHIFTS) * 2, "to": len(SHIFTS) * 2, "direction": "forward"},
+                {"name": "breath", "from": 0, "to": breath_last, "direction": "forward"},
+                {"name": "sleep", "from": len(DURATIONS), "to": len(DURATIONS), "direction": "forward"},
             ],
         },
     }
     (OUT / "idle.json").write_text(json.dumps(data, indent=2) + "\n")
-    print(f"wrote {sheet.width}×{sheet.height} {len(frames)} frames")
+    set_color(RED)
+    print(f"wrote {sheet.width}×{sheet.height} {len(entries)} frames")
 
 
 if __name__ == "__main__":

@@ -83,13 +83,15 @@ def main() -> None:
 
     sheet = Image.open(ART / "anim" / "idle.png").convert("RGBA")
     meta = json.loads((ART / "anim" / "idle.json").read_text())
+    breath = next(tag for tag in meta["meta"]["frameTags"] if tag["name"] == "breath")
+    breath_count = breath["to"] - breath["from"] + 1
     frames = []
     durations = []
     for index, entry in enumerate(meta["frames"]):
         box = entry["frame"]
         crop = sheet.crop((box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"]))
         frames.append((f"kIdleF{index}", pixels(crop)))
-        if index < 8:
+        if breath["from"] <= index <= breath["to"]:
             durations.append(int(entry["duration"]))
     write_u16(OUT / "idle_data.cpp", frames)
 
@@ -106,10 +108,10 @@ constexpr int kRoomH = 240;
 constexpr int kCatW = {frame_w};
 constexpr int kCatH = {frame_h};
 constexpr int kCatX = 34;
-constexpr int kCatY = 89;
+constexpr int kCatY = {222 - frame_h};
 constexpr uint16_t kCatKey = 0x{KEY:04X};
 constexpr int kSkyCount = {len(SKIES)};
-constexpr int kBreathCount = 8;
+constexpr int kBreathCount = {breath_count};
 constexpr int kIdleCount = {len(frames)};
 constexpr uint16_t kBreathMs[kBreathCount] = {{{duration_list}}};
 

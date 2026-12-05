@@ -1,0 +1,23 @@
+<Rive version="1" kind="fragment">
+    <Artboard defaultStateMachineId="0:7" styleId="0:5" width="164" height="141" name="Artboard" id="0:2">
+        <LayoutComponentStyle name="Artboard Style" id="0:5"/>
+        <Fill name="Background">
+            <SolidColor colorValue="FFFF0000" name="Color"/>
+        </Fill>
+        <StateMachine name="State Machine 1" id="0:7">
+            <StateMachineLayer name="Layer 1" id="0:8">
+                <AnyState x="200" y="-120"/>
+                <ExitState x="400" y="-120"/>
+                <EntryState>
+                    <StateTransition stateToId="0:12"/>
+                </EntryState>
+                <AnimationState x="200" animationId="0:6" id="0:12"/>
+            </StateMachineLayer>
+        </StateMachine>
+        <LinearAnimation duration="60" name="Animation 1" id="0:6"/>
+        <ScriptedDrawable x="0" y="8" scriptAssetId="0:21" name="Cat" id="0:22"/>
+    </Artboard>
+    <ImageAsset file="body.png" name="body" id="0:19"/>
+    <ImageAsset file="tail.png" name="tail" id="0:20"/>
+    <ScriptAsset file="cat.luau" name="catmesh" id="0:21"/>
+</Rive>

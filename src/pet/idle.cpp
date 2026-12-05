@@ -15,6 +15,7 @@ int idleFrame(uint32_t nowMs, bool asleep) {
         }
         along -= kBreathMs[i];
     }
-    if ((nowMs % 4200) < 140) frame += kBreathCount;
+    // A blink row sits after the breath. A sheet with only a sleep frame does not.
+    if (kIdleCount >= kBreathCount * 2 && (nowMs % 4200) < 140) frame += kBreathCount;
     return frame;
 }

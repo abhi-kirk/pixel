@@ -158,14 +158,17 @@
             nextBlink = now + 2800 + Math.random() * 2200;
           }
         }
-        const blinking = !asleep && now < blinkUntil;
-        const index = asleep ? idle.sleepIndex : breathIndex + (blinking ? idle.breathCount : 0);
+        const blinking = !asleep && idle.blinkFrom != null && now < blinkUntil;
+        const index = asleep
+          ? idle.sleepIndex
+          : breathIndex + (blinking ? idle.blinkFrom : 0);
         const frame = idle.frames[index];
+        const bottom = 222;
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(
           idle.image,
           frame.frame.x, frame.frame.y, frame.frame.w, frame.frame.h,
-          CAT.x, CAT.y, CAT.w, CAT.h,
+          CAT.x, bottom - frame.frame.h, frame.frame.w, frame.frame.h,
         );
         ctx.imageSmoothingEnabled = true;
         document.getElementById("frame").textContent =
@@ -240,11 +243,13 @@
       const data = loaded.at(-1);
       const breath = data.meta.frameTags.find((tag) => tag.name === "breath");
       const sleep = data.meta.frameTags.find((tag) => tag.name === "sleep");
+      const blink = data.meta.frameTags.find((tag) => tag.name === "blink");
       idle = {
         image: loaded.at(-2),
         frames: data.frames,
         breathCount: breath.to - breath.from + 1,
-        sleepIndex: sleep.from,
+        sleepIndex: sleep ? sleep.from : 0,
+        blinkFrom: blink ? blink.from : null,
       };
       plant = loaded.at(-3);
       bowl = loaded.at(-4);
