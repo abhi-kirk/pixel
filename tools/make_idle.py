@@ -74,6 +74,26 @@ def breath(src: np.ndarray, shift: int) -> np.ndarray:
     return out
 
 
+def sleep(src: np.ndarray) -> np.ndarray:
+    """Hold the rest pose with the eye line two pixels thicker."""
+    out = src.copy()
+    height, width = src.shape[:2]
+    x0, x1 = int(width * 0.28), int(width * 0.55)
+    y0, y1 = int(height * 0.34), int(height * 0.50)
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            pixel = src[y, x]
+            if pixel[3] == 0:
+                continue
+            if int(pixel[0]) + int(pixel[1]) + int(pixel[2]) >= 140:
+                continue
+            for step in (1, 2):
+                below = y + step
+                if below < height and out[below, x, 3] > 0:
+                    out[below, x] = pixel
+    return out
+
+
 def blink(src: np.ndarray) -> np.ndarray:
     """Thicken the closed eye line by one pixel. The nose stays as painted."""
     out = src.copy()
@@ -110,7 +130,8 @@ def main() -> None:
     frame_h = src.shape[0]
     breathed = [breath(src, shift) for shift in SHIFTS]
     blinked = [blink(frame) for frame in breathed]
-    sheet = Image.new("RGBA", (FRAME_W * len(SHIFTS), frame_h * 2))
+    asleep = sleep(src)
+    sheet = Image.new("RGBA", (FRAME_W * len(SHIFTS), frame_h * 3))
     frames = []
     for index, frame in enumerate(breathed):
         sheet.paste(Image.fromarray(frame), (index * FRAME_W, 0))
@@ -118,6 +139,8 @@ def main() -> None:
     for index, frame in enumerate(blinked):
         sheet.paste(Image.fromarray(frame), (index * FRAME_W, frame_h))
         frames.append(entry(f"blink-{index}", index, 1, DURATIONS[index], frame_h))
+    sheet.paste(Image.fromarray(asleep), (0, frame_h * 2))
+    frames.append(entry("sleep", 0, 2, 1000, frame_h))
 
     OUT.mkdir(parents=True, exist_ok=True)
     sheet.save(OUT / "idle.png")
@@ -138,6 +161,7 @@ def main() -> None:
                     "to": len(SHIFTS) * 2 - 1,
                     "direction": "forward",
                 },
+                {"name": "sleep", "from": len(SHIFTS) * 2, "to": len(SHIFTS) * 2, "direction": "forward"},
             ],
         },
     }

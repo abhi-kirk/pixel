@@ -159,7 +159,8 @@
           }
         }
         const blinking = !asleep && now < blinkUntil;
-        const frame = idle.frames[breathIndex + (blinking ? idle.breathCount : 0)];
+        const index = asleep ? idle.sleepIndex : breathIndex + (blinking ? idle.breathCount : 0);
+        const frame = idle.frames[index];
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(
           idle.image,
@@ -168,7 +169,7 @@
         );
         ctx.imageSmoothingEnabled = true;
         document.getElementById("frame").textContent =
-          asleep ? "rest" : `breath ${breathIndex}${blinking ? " · blink" : ""}`;
+          asleep ? "sleep" : `breath ${breathIndex}${blinking ? " · blink" : ""}`;
       }
       if (plant) ctx.drawImage(plant, 0, 0, SIZE, SIZE);
       if (showZones) {
@@ -238,10 +239,12 @@
     ]).then((loaded) => {
       const data = loaded.at(-1);
       const breath = data.meta.frameTags.find((tag) => tag.name === "breath");
+      const sleep = data.meta.frameTags.find((tag) => tag.name === "sleep");
       idle = {
         image: loaded.at(-2),
         frames: data.frames,
         breathCount: breath.to - breath.from + 1,
+        sleepIndex: sleep.from,
       };
       plant = loaded.at(-3);
       bowl = loaded.at(-4);

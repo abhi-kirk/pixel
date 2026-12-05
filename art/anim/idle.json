@@ -351,6 +351,28 @@
         "h": 133
       },
       "duration": 100
+    },
+    {
+      "filename": "sleep",
+      "frame": {
+        "x": 0,
+        "y": 266,
+        "w": 156,
+        "h": 133
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 156,
+        "h": 133
+      },
+      "sourceSize": {
+        "w": 156,
+        "h": 133
+      },
+      "duration": 1000
     }
   ],
   "meta": {
@@ -360,7 +382,7 @@
     "format": "RGBA8888",
     "size": {
       "w": 1248,
-      "h": 266
+      "h": 399
     },
     "scale": "1",
     "frameTags": [
@@ -374,6 +396,12 @@
         "name": "blink",
         "from": 8,
         "to": 15,
+        "direction": "forward"
+      },
+      {
+        "name": "sleep",
+        "from": 16,
+        "to": 16,
         "direction": "forward"
       }
     ]
