@@ -8,12 +8,15 @@ struct Sky {
     int tempF;
     int windKmh;
     int cloudPct;
+    bool cloudKnown;
     int rainProb;
+    bool rainKnown;
     int sunriseMin;
     int sunsetMin;
     float lat;
     float lon;
     bool hasLat;
+    char place[32];
 };
 
 struct HomeConfig {

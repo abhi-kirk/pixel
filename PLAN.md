@@ -60,10 +60,10 @@ The phone page and the here-versus-away behavior. Live tracking through work, ot
 
 1. Leave Wi-Fi connected while the dial is plugged in, and publish `pixel.local` on the home network.
 2. Serve a phone page with hunger, energy, mood, the sky, and actions for feed, play, and sleep.
-3. On the Wi-Fi setup page, ask the phone for its location once and store that pin as home. Ask for the cat’s name and weekday work hours on the same page. If the phone declines location, keep the network-address lookup.
-4. Point the window, the floor light, the temperature, sunrise, and sunset at the home pin.
-5. Treat weekday work hours as the quiet loops: longer naps, glances at the home window, tail quiet. Evenings and weekends use the full idle.
-6. When the person’s phone is on the same Wi-Fi, use the full idle even during work hours. When it is gone, use the quiet loops.
+3. The cat’s name stays Pixel. The dial can remember several networks and joins whichever one is nearby. The window follows that network: when Pixel connects, and again when it joins a different saved network, it looks up the place and uses that weather, sunrise, and sunset.
+4. Point the window, the floor light, the temperature, sunrise, and sunset at the place Pixel just found.
+5. When the phone is on a different network from the dial, use the away loops: a calm loaf, a glance at the window, then a nap.
+6. When the phone is on the same Wi-Fi, use the full idle at any hour. The dial learns the phone’s address from the page, then checks that the phone is still on its network.
 7. Add one optional request for a recent nearby earthquake. On a hit, play a single ears-up pose, then return to the loaf.
 8. Turn the RFID reader back on. A treat card plays eat. A toy card plays play. Use a card-sized tag. The reader misses smaller ones.
 9. Test on the phone and on the dial, then commit and push.

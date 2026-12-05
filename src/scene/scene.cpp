@@ -49,7 +49,7 @@ int skyDisc(const Sky& sky) {
 
     if (nowMin < sunrise - 30 || nowMin >= sunset + 45) return 5;
     if (nowMin < sunrise + 45 || nowMin >= sunset - 45) return 4;
-    if (sky.known && (sky.cloudPct >= 65 || sky.code == 2 || sky.code == 3 || sky.code == 45 || sky.code == 48)) {
+    if (sky.known && ((sky.cloudKnown && sky.cloudPct >= 65) || sky.code == 2 || sky.code == 3 || sky.code == 45 || sky.code == 48)) {
         return 1;
     }
     return 0;

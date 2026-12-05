@@ -35,6 +35,7 @@ bool soundOn = true;
 bool longPressHandled = false;
 bool focusing = false;
 bool phoneHome = false;
+bool presenceKnown = false;
 
 uint8_t action = kFeed;
 long lastEncoder = 0;
@@ -79,21 +80,8 @@ bool inCircle(int x, int y, int cx, int cy, int r) {
     return dx * dx + dy * dy <= r * r;
 }
 
-int dayOfWeek(int y, int m, int d) {
-    // Sakamoto's formula: 0=Sun, 1=Mon..5=Fri, 6=Sat
-    static const int t[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-    if (m < 3) y -= 1;
-    return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
-}
-
-bool isQuietHoursNow() {
-    if (phoneHome) return false;
-    if (homeCfg.workStart >= homeCfg.workEnd) return false;
-    m5::rtc_datetime_t dt = M5Dial.Rtc.getDateTime();
-    if (!dt.isValid() || dt.date.year < 2024) return false;
-    int dow = dayOfWeek(dt.date.year, dt.date.month, dt.date.date);
-    if (dow == 0 || dow == 6) return false;
-    return dt.time.hours >= homeCfg.workStart && dt.time.hours < homeCfg.workEnd;
+bool isAwayNow() {
+    return presenceKnown && !phoneHome;
 }
 
 int32_t epochMinutes(const m5::rtc_datetime_t& dt) {
@@ -451,7 +439,7 @@ void setup() {
 
     uint32_t nowMs = millis();
     petInit(&pet, asleep, nowMs);
-    petSetQuiet(&pet, isQuietHoursNow(), nowMs);
+    petSetQuiet(&pet, isAwayNow(), nowMs);
     M5Dial.Display.setBrightness(asleep ? 16 : brightness);
     lastEncoder = M5Dial.Encoder.read();
     lastDecay = nowMs;
@@ -570,9 +558,12 @@ void loop() {
     };
     NetEvents ev = netPoll(&sky, &homeCfg, snap);
 
-    if (ev.presenceUpdated && ev.phoneHome != phoneHome) {
-        phoneHome = ev.phoneHome;
-        Serial.printf("[home] phone %s\n", phoneHome ? "here" : "away");
+    if (ev.presenceUpdated) {
+        presenceKnown = true;
+        if (ev.phoneHome != phoneHome) {
+            phoneHome = ev.phoneHome;
+            Serial.printf("[home] phone %s\n", phoneHome ? "with you" : "away");
+        }
     }
     if (ev.clockSynced) {
         adoptClock("ntp");
@@ -634,8 +625,8 @@ void loop() {
         dirty = true;
     }
 
-    // Re-evaluate quiet work hours continuously (weekday work hours & phone away).
-    petSetQuiet(&pet, isQuietHoursNow(), nowMs);
+    // Away follows the phone: same Wi-Fi stays lively, a different network loafs and naps.
+    petSetQuiet(&pet, isAwayNow(), nowMs);
 
     PetFrame pf = petTick(&pet, nowMs);
     static ClipId lastClip = kClipCount;
