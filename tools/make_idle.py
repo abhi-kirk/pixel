@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build the idle breath sheet in Aseprite JSON.
 
-The loaf is the painted cat at the dial's 156×133 size. Each frame moves the
-top of the back by whole pixels and leaves the face, paws, and tail where
-they are. A second row is the same breath with the eyelids one pixel thicker.
+The loaf is cropped out of the painting and scaled to 156 pixels wide, which
+is the size the dial showed before the padded sheet. Each frame moves the top
+of the back by whole pixels and leaves the face, paws, and tail where they
+are. A second row is the same breath with the eyelids one pixel thicker.
 
 Run: uv run --with pillow --with numpy python tools/make_idle.py
 """
@@ -17,10 +18,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "art" / "anim"
 FRAME_W = 156
-FRAME_H = 133
-# Content box of the loaf inside the 156×133 frame.
-CONTENT = (44, 39, 78, 58)
-SHIFTS = [0, 1, 1, 2, 2, 2, 1, 1]
+SHIFTS = [0, 2, 2, 4, 4, 4, 2, 2]
 DURATIONS = [220, 100, 100, 110, 280, 110, 100, 100]
 
 
@@ -30,7 +28,19 @@ def compose() -> np.ndarray:
     cat = Image.new("RGBA", body.size)
     cat.alpha_composite(body)
     cat.alpha_composite(tail)
-    return np.array(cat.resize((FRAME_W, FRAME_H), Image.Resampling.NEAREST))
+    arr = np.array(cat)
+    ys, xs = np.where(arr[:, :, 3] > 0)
+    pad = 8
+    crop = cat.crop(
+        (
+            max(0, int(xs.min()) - pad),
+            max(0, int(ys.min()) - pad),
+            min(cat.width, int(xs.max()) + 1 + pad),
+            min(cat.height, int(ys.max()) + 1 + pad),
+        )
+    )
+    height = round(crop.size[1] * FRAME_W / crop.size[0])
+    return np.array(crop.resize((FRAME_W, height), Image.Resampling.NEAREST))
 
 
 def breath(src: np.ndarray, shift: int) -> np.ndarray:
@@ -38,12 +48,11 @@ def breath(src: np.ndarray, shift: int) -> np.ndarray:
     if shift == 0:
         return out
     height, width = src.shape[:2]
-    left, top, box_w, box_h = CONTENT
     for x in range(width):
         opaque = np.where(src[:, x, 3] > 0)[0]
         if len(opaque) == 0:
             continue
-        along = (x - left) / box_w
+        along = x / width
         if not 0.52 <= along <= 1.0:
             continue
         weight = (along - 0.52) / 0.26
@@ -55,7 +64,7 @@ def breath(src: np.ndarray, shift: int) -> np.ndarray:
         if local == 0:
             continue
         crest = int(opaque[0])
-        band_end = min(crest + 5, height)
+        band_end = min(crest + 10, height)
         column = out[:, x].copy()
         for y in range(crest - local, band_end):
             source_y = y + local
@@ -68,13 +77,15 @@ def breath(src: np.ndarray, shift: int) -> np.ndarray:
 def blink(src: np.ndarray) -> np.ndarray:
     """Thicken the closed eye line by one pixel. The nose stays as painted."""
     out = src.copy()
-    height = src.shape[0]
-    for y in range(58, 64):
-        for x in range(56, 78):
+    height, width = src.shape[:2]
+    x0, x1 = int(width * 0.28), int(width * 0.55)
+    y0, y1 = int(height * 0.36), int(height * 0.48)
+    for y in range(y0, y1):
+        for x in range(x0, x1):
             pixel = src[y, x]
             if pixel[3] == 0:
                 continue
-            if int(pixel[0]) + int(pixel[1]) + int(pixel[2]) >= 170:
+            if int(pixel[0]) + int(pixel[1]) + int(pixel[2]) >= 150:
                 continue
             below = y + 1
             if below < height and out[below, x, 3] > 0:
@@ -82,30 +93,31 @@ def blink(src: np.ndarray) -> np.ndarray:
     return out
 
 
-def entry(name: str, index: int, row: int, duration: int) -> dict:
+def entry(name: str, index: int, row: int, duration: int, frame_h: int) -> dict:
     return {
         "filename": name,
-        "frame": {"x": index * FRAME_W, "y": row * FRAME_H, "w": FRAME_W, "h": FRAME_H},
+        "frame": {"x": index * FRAME_W, "y": row * frame_h, "w": FRAME_W, "h": frame_h},
         "rotated": False,
         "trimmed": False,
-        "spriteSourceSize": {"x": 0, "y": 0, "w": FRAME_W, "h": FRAME_H},
-        "sourceSize": {"w": FRAME_W, "h": FRAME_H},
+        "spriteSourceSize": {"x": 0, "y": 0, "w": FRAME_W, "h": frame_h},
+        "sourceSize": {"w": FRAME_W, "h": frame_h},
         "duration": duration,
     }
 
 
 def main() -> None:
     src = compose()
+    frame_h = src.shape[0]
     breathed = [breath(src, shift) for shift in SHIFTS]
     blinked = [blink(frame) for frame in breathed]
-    sheet = Image.new("RGBA", (FRAME_W * len(SHIFTS), FRAME_H * 2))
+    sheet = Image.new("RGBA", (FRAME_W * len(SHIFTS), frame_h * 2))
     frames = []
     for index, frame in enumerate(breathed):
         sheet.paste(Image.fromarray(frame), (index * FRAME_W, 0))
-        frames.append(entry(f"breath-{index}", index, 0, DURATIONS[index]))
+        frames.append(entry(f"breath-{index}", index, 0, DURATIONS[index], frame_h))
     for index, frame in enumerate(blinked):
-        sheet.paste(Image.fromarray(frame), (index * FRAME_W, FRAME_H))
-        frames.append(entry(f"blink-{index}", index, 1, DURATIONS[index]))
+        sheet.paste(Image.fromarray(frame), (index * FRAME_W, frame_h))
+        frames.append(entry(f"blink-{index}", index, 1, DURATIONS[index], frame_h))
 
     OUT.mkdir(parents=True, exist_ok=True)
     sheet.save(OUT / "idle.png")

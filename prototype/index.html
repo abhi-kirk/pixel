@@ -139,6 +139,7 @@
       ctx.fillRect(0, 0, SIZE, SIZE);
       if (exteriors[sky]) ctx.drawImage(exteriors[sky], 0, 0, SIZE, SIZE);
       if (shell) ctx.drawImage(shell, 0, 0, SIZE, SIZE);
+      if (bowl) ctx.drawImage(bowl, 0, 0, SIZE, SIZE);
       if (idle) {
         const dt = lastDraw ? Math.min(50, now - lastDraw) : 0;
         lastDraw = now;
@@ -169,7 +170,6 @@
         document.getElementById("frame").textContent =
           asleep ? "rest" : `breath ${breathIndex}${blinking ? " · blink" : ""}`;
       }
-      if (bowl) ctx.drawImage(bowl, 0, 0, SIZE, SIZE);
       if (plant) ctx.drawImage(plant, 0, 0, SIZE, SIZE);
       if (showZones) {
         ctx.globalAlpha = 0.35;

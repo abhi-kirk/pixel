@@ -4,6 +4,8 @@
 
 #include "gfx/sprites.h"
 #include "net/net.h"
+#include "pet/idle.h"
+#include "scene/scene.h"
 
 namespace {
 
@@ -154,35 +156,7 @@ void drawLabel(const char* text) {
 }
 
 void drawScene() {
-    // The sprite expects byte-swapped RGB565 unless this flag is set.
-    canvas.setSwapBytes(true);
-    canvas.pushImage(0, 0, kRoomW, kRoomH, kRoom565);
-    int bob = 0;
-    if (!asleep && !focusing) {
-        bob = ((millis() / 450) % 2);
-    }
-    int lean = 0;
-    if (sky.known && sky.windKmh > 25) {
-        lean = static_cast<int>((millis() / 280) % 3) - 1;
-    }
-    canvas.pushImage(kCatX + lean * 2, kCatY - bob, kCatW, kCatH, kCat565, kCatKey);
-    canvas.setSwapBytes(false);
-
-    if (skyRaining(sky)) {
-        uint32_t tick = millis() / 14;
-        for (int i = 0; i < 14; ++i) {
-            int x = (i * 37 + 18) % 200 + 20;
-            int y = (tick + i * 29) % 170 + 24;
-            canvas.drawLine(x, y, x - 2, y + 9, 0xBDF7);
-        }
-    } else if (skySnowing(sky)) {
-        uint32_t tick = millis() / 28;
-        for (int i = 0; i < 12; ++i) {
-            int x = (i * 43 + tick / 3) % 200 + 20;
-            int y = (tick + i * 31) % 170 + 24;
-            canvas.fillCircle(x, y, 1, TFT_WHITE);
-        }
-    }
+    sceneDraw(canvas, sky, asleep);
 
     if (focusing) {
         uint32_t elapsed = millis() - focusStart;
@@ -397,10 +371,10 @@ void loop() {
         }
     }
 
-    int bob = ((nowMs / 450) % 2);
-    static int lastBob = 0;
-    if (bob != lastBob) {
-        lastBob = bob;
+    int frame = idleFrame(nowMs, asleep);
+    static int lastFrame = -1;
+    if (frame != lastFrame) {
+        lastFrame = frame;
         dirty = true;
     }
     if (!asleep && !focusing && wheelUntil != 0 && nowMs > wheelUntil) {
@@ -412,13 +386,6 @@ void loop() {
     static int lastShownMinute = -1;
     if (face.isValid() && face.time.minutes != lastShownMinute) {
         lastShownMinute = face.time.minutes;
-        dirty = true;
-    }
-
-    bool skyMoves = skyRaining(sky) || skySnowing(sky) || (sky.known && sky.windKmh > 25);
-    static uint32_t lastSkyDraw = 0;
-    if (skyMoves && nowMs - lastSkyDraw > 80) {
-        lastSkyDraw = nowMs;
         dirty = true;
     }
 
