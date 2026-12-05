@@ -1,0 +1,19 @@
+---
+description: Dial firmware constraints for Pixel C++ sources
+globs: src/**/*.cpp,src/**/*.h
+alwaysApply: false
+---
+
+# Firmware
+
+Board is `m5stack-dial` with the 8 MB flash overrides in `platformio.ini`. Usable RAM is about 320 KB and there is no PSRAM. Keep one 240×240 sprite.
+
+`pushImage` of `uint16_t` frames needs `setSwapBytes(true)` for the room and the cat, then `false` before `fillArc` and text. Generated tables are `extern const uint16_t`. A plain `const` array is dropped by the linker.
+
+`M5Dial.begin(cfg, true, false)` enables the encoder and leaves RFID off until Phase 2. The front button is `M5Dial.BtnA`. Weather and NTP run while connected, then the radio turns off in Phase 1.
+
+```cpp
+canvas.setSwapBytes(true);
+canvas.pushImage(0, 0, kRoomW, kRoomH, kRoom565);
+canvas.setSwapBytes(false);
+```

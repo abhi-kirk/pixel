@@ -3,7 +3,7 @@
 #include <cstring>
 
 #include "gfx/sprites.h"
-#include "net.h"
+#include "net/net.h"
 
 namespace {
 

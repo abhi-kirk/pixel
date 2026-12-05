@@ -1,0 +1,16 @@
+---
+description: Pixel workflow, phase scope, and safety limits
+alwaysApply: true
+---
+
+# Pixel
+
+Read `PLAN.md` and follow it in order. Phase 1 is the layered room and animation. Phase 2 is the phone page, home pin, quiet hours, quake pose, and RFID.
+
+Review visual work in `prototype/` at 240 pixels before flashing. Flash with `pio run -t upload`, read the serial log, then commit only when asked.
+
+Put new scene and pet code in `src/scene/` and `src/pet/`. Keep `src/main.cpp` as setup and loop. Keep networking in `src/net/`.
+
+The Dial v1.1 has touch, a knob, a button, RFID, a clock, and Wi-Fi. It has no gyroscope. Do not add tilt behavior.
+
+Never write the Wi-Fi password to source, logs, or commits.

@@ -1,0 +1,13 @@
+---
+description: How Pixel paintings become firmware frames
+globs: art/**/*,tools/**/*,src/gfx/**/*
+alwaysApply: false
+---
+
+# Art
+
+Edit paintings in `art/`. Regenerate tables with `uv run --with pillow python tools/convert_art.py`. Do not hand-edit `src/gfx/*_data.cpp`.
+
+The cat background is removed by a flood fill from the corner, then keyed as `0xF81F`. New poses use that same key and the same body size so frames sit on one origin. The tail is its own layer. Weather discs are only the window.
+
+Preview a loop in `prototype/` before converting it into firmware.
