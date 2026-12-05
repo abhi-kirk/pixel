@@ -62,6 +62,11 @@
       <button id="focus" type="button">Focus</button>
       <button id="stretch" type="button">Stretch</button>
     </div>
+    <div class="row" style="margin-top: 6px">
+      <button id="quake" type="button">Quake</button>
+      <button id="glance" type="button">Glance</button>
+      <button id="pet" type="button">Pet</button>
+    </div>
     <label>Window weather</label>
     <div class="row" id="skies"></div>
     <label for="speed">Speed <span id="speed-val">1.00×</span></label>
@@ -82,7 +87,7 @@
     ];
     const ACTIONS = ["Feed", "Play", "Focus", "Lamp"];
     const SKIES = ["clear", "cloud", "rain", "snow", "dusk", "night"];
-    const CLIP_NAMES = ["idle", "sleep", "focus", "pet", "eat", "play", "stretch", "glance"];
+    const CLIP_NAMES = ["idle", "sleep", "focus", "pet", "eat", "play", "stretch", "glance", "quake"];
 
     const rainDrops = Array.from({ length: 16 }, (_, i) => ({
       x: (i * 19) % WIN.w,
@@ -126,6 +131,62 @@
     function say(line) {
       const mode = asleep ? "Sleeping" : focusing ? "Focus" : currentClip;
       readout.innerHTML = `<strong>${ACTIONS[action]}</strong><br>${mode} · ${line}`;
+    }
+
+    let baseWinData = null;
+    const winScratch = document.createElement("canvas");
+    winScratch.width = WIN.w;
+    winScratch.height = WIN.h;
+    const winCtx = winScratch.getContext("2d", { willReadFrequently: true });
+
+    function captureBaseWin(img) {
+      winCtx.clearRect(0, 0, WIN.w, WIN.h);
+      winCtx.drawImage(img, WIN.x, WIN.y, WIN.w, WIN.h, 0, 0, WIN.w, WIN.h);
+      baseWinData = winCtx.getImageData(0, 0, WIN.w, WIN.h).data;
+    }
+
+    function drawWindowBehindCat(frameImg, skyImg, t) {
+      if (!skyImg) return;
+      if (!baseWinData) {
+        ctx.drawImage(skyImg, 0, 0, SIZE, SIZE);
+        drawWeatherMotion(t);
+        return;
+      }
+      // Snapshot cat pixels inside the window box before sky & rain paint over it.
+      const before = ctx.getImageData(WIN.x, WIN.y, WIN.w, WIN.h);
+      ctx.drawImage(skyImg, 0, 0, SIZE, SIZE);
+      drawWeatherMotion(t);
+      const after = ctx.getImageData(WIN.x, WIN.y, WIN.w, WIN.h);
+      const bd = before.data, ad = after.data;
+      const occ = new Uint8Array(WIN.w * WIN.h);
+      const minWx = Math.max(0, 46 - WIN.x);
+      const minWy = Math.max(0, 56 - WIN.y);
+      for (let wy = minWy; wy < WIN.h; wy++) {
+        for (let wx = minWx; wx < WIN.w; wx++) {
+          const idx = wy * WIN.w + wx;
+          const p = idx * 4;
+          const diff = Math.abs(bd[p] - baseWinData[p]) + Math.abs(bd[p + 1] - baseWinData[p + 1]) + Math.abs(bd[p + 2] - baseWinData[p + 2]);
+          if (diff > 55) occ[idx] = 1;
+        }
+      }
+      for (let wy = minWy + 1; wy < WIN.h - 1; wy++) {
+        for (let wx = minWx + 1; wx < WIN.w - 1; wx++) {
+          const idx = wy * WIN.w + wx;
+          if (!occ[idx] && (occ[idx - 1] + occ[idx + 1] + occ[idx - WIN.w] + occ[idx + WIN.w]) >= 3) {
+            occ[idx] = 2;
+          }
+        }
+      }
+      for (let wy = minWy; wy < WIN.h; wy++) {
+        for (let wx = minWx; wx < WIN.w; wx++) {
+          const idx = wy * WIN.w + wx;
+          if (occ[idx]) {
+            const p = idx * 4;
+            ad[p] = bd[p]; ad[p + 1] = bd[p + 1]; ad[p + 2] = bd[p + 2]; ad[p + 3] = 255;
+          }
+        }
+      }
+      ctx.putImageData(after, WIN.x, WIN.y);
     }
 
     function load(src) {
@@ -270,8 +331,7 @@
         const active = clips[currentClip];
         const idx = Math.min(frameIndex, active.frames.length - 1);
         ctx.drawImage(active.frames[idx], 0, 0, SIZE, SIZE);
-        if (windows[sky]) ctx.drawImage(windows[sky], 0, 0, SIZE, SIZE);
-        drawWeatherMotion(t);
+        drawWindowBehindCat(active.frames[idx], windows[sky], t);
         if (asleep) drawSleepZzz(t);
 
         if (focusing) {
@@ -376,6 +436,27 @@
       document.getElementById("focus").classList.remove("active");
       trigger("stretch", "stretch");
     };
+    document.getElementById("quake").onclick = () => {
+      asleep = false;
+      focusing = false;
+      document.getElementById("sleep").classList.remove("active");
+      document.getElementById("focus").classList.remove("active");
+      trigger("quake", "quake → ears up");
+    };
+    document.getElementById("glance").onclick = () => {
+      asleep = false;
+      focusing = false;
+      document.getElementById("sleep").classList.remove("active");
+      document.getElementById("focus").classList.remove("active");
+      trigger("glance", "glance");
+    };
+    document.getElementById("pet").onclick = () => {
+      asleep = false;
+      focusing = false;
+      document.getElementById("sleep").classList.remove("active");
+      document.getElementById("focus").classList.remove("active");
+      trigger("pet", "pet");
+    };
     document.getElementById("speed").oninput = (event) => {
       speed = Number(event.target.value);
       document.getElementById("speed-val").textContent = `${speed.toFixed(2)}×`;
@@ -430,6 +511,7 @@
         };
 
         await loadClip("idle");
+        if (clips.idle && clips.idle.frames.length) captureBaseWin(clips.idle.frames[0]);
         ready = true;
         say("ready (loading actions...)");
         for (const name of CLIP_NAMES.slice(1)) {

@@ -36,6 +36,7 @@ CLIPS = [
     ("play", 12, False, 24, 128),
     ("stretch", 12, False, 0, 142),
     ("glance", 12, False, 4, 142),
+    ("quake", 12, False, 0, None),
 ]
 
 
@@ -149,6 +150,14 @@ def build_windows() -> tuple[list[tuple[str, list[int]]], dict[str, int]]:
         crop = out_240.crop((wx0, wy0, wx1, wy1))
         tables.append((f"kWindow{name.capitalize()}", pixels_565(crop)))
 
+    crop_base = Image.open(ART / "base_scene.png").convert("RGB").resize((240, 240), Image.Resampling.LANCZOS)
+    base_buf = io.BytesIO()
+    crop_base.save(base_buf, format="JPEG", quality=JPEG_QUALITY, progressive=False, subsampling="4:2:0", optimize=True)
+    base_jpg = Image.open(io.BytesIO(base_buf.getvalue())).convert("RGB").crop((wx0, wy0, wx1, wy1))
+    base_raw = base_jpg.tobytes()
+    base_vals = [rgb565(base_raw[i], base_raw[i + 1], base_raw[i + 2]) for i in range(0, len(base_raw), 3)]
+    tables.append(("kWindowBase", base_vals))
+
     return tables, win_box
 
 
@@ -244,7 +253,7 @@ def main() -> None:
     (ART / "anim" / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     win_px = win_box["w"] * win_box["h"]
-    win_syms = ", ".join(name for name, _ in windows)
+    win_syms = ", ".join(name for name, _ in windows if name != "kWindowBase")
 
     enum_lines = []
     for i, (name, sym, *_rest) in enumerate(clip_infos):
@@ -297,6 +306,7 @@ extern const uint16_t kWindowRain[{win_px}];
 extern const uint16_t kWindowSnow[{win_px}];
 extern const uint16_t kWindowDusk[{win_px}];
 extern const uint16_t kWindowNight[{win_px}];
+extern const uint16_t kWindowBase[{win_px}];
 extern const uint16_t* const kWindows[kSkyCount];
 
 {chr(10).join(extern_lines)}

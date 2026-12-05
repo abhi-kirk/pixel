@@ -29,6 +29,7 @@ enum ClipId : uint8_t {
     kClipPlay,
     kClipStretch,
     kClipGlance,
+    kClipQuake,
     kClipCount,
 };
 
@@ -46,6 +47,7 @@ extern const uint16_t kWindowRain[6000];
 extern const uint16_t kWindowSnow[6000];
 extern const uint16_t kWindowDusk[6000];
 extern const uint16_t kWindowNight[6000];
+extern const uint16_t kWindowBase[6000];
 extern const uint16_t* const kWindows[kSkyCount];
 
 extern const uint32_t kIdleJpgOffsets[85];
@@ -64,5 +66,7 @@ extern const uint32_t kStretchJpgOffsets[72];
 extern const uint8_t kStretchJpgData[736780];
 extern const uint32_t kGlanceJpgOffsets[70];
 extern const uint8_t kGlanceJpgData[711017];
+extern const uint32_t kQuakeJpgOffsets[49];
+extern const uint8_t kQuakeJpgData[490464];
 
 extern const ClipMeta kClips[kClipCount];

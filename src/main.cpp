@@ -14,7 +14,8 @@ constexpr uint32_t kDecayMs = 60000;
 constexpr uint32_t kFocusMs = 60000;
 constexpr uint32_t kWheelMs = 2400;
 constexpr uint32_t kTouchCooldownMs = 450;
-constexpr uint32_t kWeatherMs = 20UL * 60UL * 1000UL;
+constexpr uint32_t kRfidPollMs = 150;
+constexpr uint32_t kRfidCooldownMs = 2500;
 
 enum Action : uint8_t { kFeed = 0, kPlay, kFocus, kLamp, kActionCount };
 
@@ -33,6 +34,7 @@ bool asleep = false;
 bool soundOn = true;
 bool longPressHandled = false;
 bool focusing = false;
+bool phoneHome = false;
 
 uint8_t action = kFeed;
 long lastEncoder = 0;
@@ -40,11 +42,15 @@ uint32_t wheelUntil = 0;
 uint32_t focusStart = 0;
 uint32_t lastDecay = 0;
 uint32_t lastTouch = 0;
-uint32_t nextWeather = 0;
+uint32_t lastRfidPoll = 0;
+uint32_t lastRfidSeenMs = 0;
 int32_t lastEpoch = 0;
 bool setupHoldHandled = false;
+
 Sky sky = {};
+HomeConfig homeCfg = {};
 PetState pet = {};
+char lastRfidUid[24] = "";
 
 uint16_t arcColor(uint8_t index) {
     switch (index) {
@@ -71,6 +77,23 @@ bool inCircle(int x, int y, int cx, int cy, int r) {
     int dx = x - cx;
     int dy = y - cy;
     return dx * dx + dy * dy <= r * r;
+}
+
+int dayOfWeek(int y, int m, int d) {
+    // Sakamoto's formula: 0=Sun, 1=Mon..5=Fri, 6=Sat
+    static const int t[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (m < 3) y -= 1;
+    return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
+}
+
+bool isQuietHoursNow() {
+    if (phoneHome) return false;
+    if (homeCfg.workStart >= homeCfg.workEnd) return false;
+    m5::rtc_datetime_t dt = M5Dial.Rtc.getDateTime();
+    if (!dt.isValid() || dt.date.year < 2024) return false;
+    int dow = dayOfWeek(dt.date.year, dt.date.month, dt.date.date);
+    if (dow == 0 || dow == 6) return false;
+    return dt.time.hours >= homeCfg.workStart && dt.time.hours < homeCfg.workEnd;
 }
 
 int32_t epochMinutes(const m5::rtc_datetime_t& dt) {
@@ -113,7 +136,6 @@ void adoptClock(const char* why) {
     }
     int32_t epoch = epochMinutes(clock);
     int32_t delta = lastEpoch > 0 ? epoch - lastEpoch : 0;
-    // A network sync corrects the clock. Unplugged time is counted from the RTC at boot.
     if (strcmp(why, "rtc") == 0 && delta > 0) applyDecay(delta);
     lastEpoch = epoch;
     saveStats();
@@ -215,7 +237,7 @@ void drawScene(const PetFrame& pf) {
     static uint64_t perfSceneUs = 0;
     static uint64_t perfPushUs = 0;
     static bool perfLogged = false;
-    if (!perfLogged && millis() > 9000) {
+    if (!perfLogged && millis() > 11000) {
         if (perfWarmup < 10) {
             ++perfWarmup;
         } else {
@@ -238,6 +260,11 @@ void drawScene(const PetFrame& pf) {
 }
 
 void doFeed(uint32_t nowMs) {
+    if (asleep) {
+        asleep = false;
+        M5Dial.Display.setBrightness(brightness);
+        petSetSleep(&pet, false, nowMs);
+    }
     hunger = clampStat(hunger - 28);
     mood = clampStat(mood + 8);
     bond = clampStat(bond + 2);
@@ -248,6 +275,11 @@ void doFeed(uint32_t nowMs) {
 }
 
 void doPlay(uint32_t nowMs) {
+    if (asleep) {
+        asleep = false;
+        M5Dial.Display.setBrightness(brightness);
+        petSetSleep(&pet, false, nowMs);
+    }
     mood = clampStat(mood + 16);
     energy = clampStat(energy - 8);
     bond = clampStat(bond + 6);
@@ -270,6 +302,30 @@ void doGlance(uint32_t nowMs) {
     beep(1040, 16);
     petTrigger(&pet, kClipGlance, nowMs);
     Serial.println("[window] glance");
+}
+
+void doQuake(uint32_t nowMs, float mag, const char* place) {
+    if (asleep) {
+        asleep = false;
+        M5Dial.Display.setBrightness(brightness);
+        petSetSleep(&pet, false, nowMs);
+    }
+    beep(520, 45);
+    petTrigger(&pet, kClipQuake, nowMs);
+    Serial.printf("[quake] M%.1f %s -> ears up\n", mag, place ? place : "test");
+}
+
+void setSleepMode(bool nextAsleep, uint32_t nowMs) {
+    if (focusing) {
+        focusing = false;
+        petSetFocus(&pet, false, nowMs);
+    }
+    asleep = nextAsleep;
+    petSetSleep(&pet, asleep, nowMs);
+    M5Dial.Display.setBrightness(asleep ? 16 : brightness);
+    beep(400, 40);
+    saveStats();
+    Serial.println(asleep ? "[sleep] on" : "[sleep] off");
 }
 
 void doAction(uint32_t nowMs) {
@@ -315,15 +371,62 @@ void finishFocus(bool completed, uint32_t nowMs) {
     saveStats();
 }
 
+bool pollRfid(uint32_t nowMs) {
+    if (nowMs - lastRfidPoll < kRfidPollMs) return false;
+    lastRfidPoll = nowMs;
+
+    if (!M5Dial.Rfid.PICC_IsNewCardPresent() || !M5Dial.Rfid.PICC_ReadCardSerial()) {
+        return false;
+    }
+
+    char uid[24] = "";
+    int pos = 0;
+    for (byte i = 0; i < M5Dial.Rfid.uid.size && pos + 2 < static_cast<int>(sizeof(uid)); ++i) {
+        pos += snprintf(uid + pos, sizeof(uid) - pos, "%02X", M5Dial.Rfid.uid.uidByte[i]);
+    }
+    M5Dial.Rfid.PICC_HaltA();
+    M5Dial.Rfid.PCD_StopCrypto1();
+
+    if (!uid[0]) return false;
+    if (strcmp(uid, lastRfidUid) == 0 && (nowMs - lastRfidSeenMs) < kRfidCooldownMs) {
+        return false;
+    }
+    std::strncpy(lastRfidUid, uid, sizeof(lastRfidUid) - 1);
+    lastRfidUid[sizeof(lastRfidUid) - 1] = '\0';
+    lastRfidSeenMs = nowMs;
+
+    if (homeCfg.treatUid[0] && strcmp(uid, homeCfg.treatUid) == 0) {
+        Serial.printf("[rfid] treat card %s -> eat\n", uid);
+        doFeed(nowMs);
+    } else if (homeCfg.toyUid[0] && strcmp(uid, homeCfg.toyUid) == 0) {
+        Serial.printf("[rfid] toy card %s -> play\n", uid);
+        doPlay(nowMs);
+    } else if (!homeCfg.treatUid[0]) {
+        std::strncpy(homeCfg.treatUid, uid, sizeof(homeCfg.treatUid) - 1);
+        netSaveRfid(homeCfg);
+        Serial.printf("[rfid] paired treat %s -> eat\n", uid);
+        doFeed(nowMs);
+    } else if (!homeCfg.toyUid[0]) {
+        std::strncpy(homeCfg.toyUid, uid, sizeof(homeCfg.toyUid) - 1);
+        netSaveRfid(homeCfg);
+        Serial.printf("[rfid] paired toy %s -> play\n", uid);
+        doPlay(nowMs);
+    } else {
+        Serial.printf("[rfid] seen card %s (reassign on http://pixel.local)\n", uid);
+        doPet(nowMs);
+    }
+    return true;
+}
+
 }  // namespace
 
 void setup() {
     auto cfg = M5.config();
-    M5Dial.begin(cfg, true, false);
+    M5Dial.begin(cfg, true, true);
     Serial.begin(115200);
     delay(200);
 
-    netLoad(&sky);
+    netLoad(&sky, &homeCfg);
     prefs.begin("loop", false);
     loadStats();
 
@@ -348,12 +451,14 @@ void setup() {
 
     uint32_t nowMs = millis();
     petInit(&pet, asleep, nowMs);
+    petSetQuiet(&pet, isQuietHoursNow(), nowMs);
     M5Dial.Display.setBrightness(asleep ? 16 : brightness);
     lastEncoder = M5Dial.Encoder.read();
     lastDecay = nowMs;
-    nextWeather = nowMs + 2500;
+
+    netBegin(sky, homeCfg);
     drawScene(petTick(&pet, nowMs));
-    Serial.println("[boot] Pixel is home");
+    Serial.printf("[boot] %s is home (rfid on)\n", homeCfg.name);
 }
 
 void loop() {
@@ -403,23 +508,13 @@ void loop() {
     }
     if (M5Dial.BtnA.pressedFor(700) && !longPressHandled) {
         longPressHandled = true;
-        if (focusing) finishFocus(false, nowMs);
-        asleep = !asleep;
-        petSetSleep(&pet, asleep, nowMs);
-        M5Dial.Display.setBrightness(asleep ? 16 : brightness);
-        beep(400, 40);
-        saveStats();
-        Serial.println(asleep ? "[sleep] on" : "[sleep] off");
+        setSleepMode(!asleep, nowMs);
         dirty = true;
     }
     if (M5Dial.BtnA.wasReleased()) {
         if (!longPressHandled) {
             if (asleep) {
-                asleep = false;
-                petSetSleep(&pet, false, nowMs);
-                M5Dial.Display.setBrightness(brightness);
-                saveStats();
-                Serial.println("[sleep] wake");
+                setSleepMode(false, nowMs);
             } else if (focusing) {
                 finishFocus(false, nowMs);
             } else {
@@ -453,6 +548,95 @@ void loop() {
         }
     }
 
+    if (!focusing && pollRfid(nowMs)) {
+        dirty = true;
+    }
+
+    // Network, phone page, presence, weather, and earthquake polling (non-blocking).
+    int prevRainProb = sky.rainProb;
+    bool wasRaining = skyRaining(sky);
+    PhoneSnapshot snap = {
+        hunger,
+        energy,
+        mood,
+        bond,
+        asleep,
+        focusing,
+        pet.quiet,
+        phoneHome,
+        petClipName(pet.active),
+        skySummary(sky),
+        lastRfidUid,
+    };
+    NetEvents ev = netPoll(&sky, &homeCfg, snap);
+
+    if (ev.presenceUpdated && ev.phoneHome != phoneHome) {
+        phoneHome = ev.phoneHome;
+        Serial.printf("[home] phone %s\n", phoneHome ? "here" : "away");
+    }
+    if (ev.clockSynced) {
+        adoptClock("ntp");
+        dirty = true;
+    }
+    if (ev.weatherUpdated) {
+        bool rainRising = (skyRaining(sky) && !wasRaining) ||
+                          (sky.rainProb >= 40 && sky.rainProb >= prevRainProb + 15);
+        if (rainRising && !asleep && !focusing) {
+            petTrigger(&pet, kClipGlance, nowMs);
+            Serial.printf("[sky] rain chance %d%% -> glance\n", sky.rainProb);
+        }
+        dirty = true;
+    }
+    if (ev.quakeHit) {
+        doQuake(nowMs, homeCfg.lastQuakeMag, homeCfg.lastQuakePlace);
+        dirty = true;
+    }
+    if (ev.cmd != kNetNone) {
+        switch (ev.cmd) {
+            case kNetFeed: doFeed(nowMs); break;
+            case kNetPlay: doPlay(nowMs); break;
+            case kNetPet: doPet(nowMs); break;
+            case kNetSleepToggle: setSleepMode(!asleep, nowMs); break;
+            case kNetGlance: doGlance(nowMs); break;
+            case kNetQuakeTest: doQuake(nowMs, 3.5f, "test"); break;
+            case kNetBindTreat:
+                if (lastRfidUid[0]) {
+                    std::strncpy(homeCfg.treatUid, lastRfidUid, sizeof(homeCfg.treatUid) - 1);
+                    if (strcmp(homeCfg.toyUid, lastRfidUid) == 0) homeCfg.toyUid[0] = '\0';
+                    netSaveRfid(homeCfg);
+                    Serial.printf("[rfid] set treat %s\n", homeCfg.treatUid);
+                }
+                break;
+            case kNetBindToy:
+                if (lastRfidUid[0]) {
+                    std::strncpy(homeCfg.toyUid, lastRfidUid, sizeof(homeCfg.toyUid) - 1);
+                    if (strcmp(homeCfg.treatUid, lastRfidUid) == 0) homeCfg.treatUid[0] = '\0';
+                    netSaveRfid(homeCfg);
+                    Serial.printf("[rfid] set toy %s\n", homeCfg.toyUid);
+                }
+                break;
+            case kNetClearRfid:
+                homeCfg.treatUid[0] = '\0';
+                homeCfg.toyUid[0] = '\0';
+                netSaveRfid(homeCfg);
+                Serial.println("[rfid] cleared bindings");
+                break;
+            case kNetMarkHome:
+                phoneHome = true;
+                Serial.println("[home] phone marked here");
+                break;
+            case kNetMarkAway:
+                phoneHome = false;
+                Serial.println("[home] phone marked away");
+                break;
+            default: break;
+        }
+        dirty = true;
+    }
+
+    // Re-evaluate quiet work hours continuously (weekday work hours & phone away).
+    petSetQuiet(&pet, isQuietHoursNow(), nowMs);
+
     PetFrame pf = petTick(&pet, nowMs);
     static ClipId lastClip = kClipCount;
     static uint16_t lastFrame = 65535;
@@ -471,26 +655,6 @@ void loop() {
     if (face.isValid() && face.time.minutes != lastShownMinute) {
         lastShownMinute = face.time.minutes;
         dirty = true;
-    }
-
-    if (!focusing && nowMs >= nextWeather) {
-        nextWeather = nowMs + kWeatherMs;
-        int prevRainProb = sky.rainProb;
-        bool wasRaining = skyRaining(sky);
-        bool clockSynced = false;
-        if (netFetch(&sky, &clockSynced)) {
-            bool rainRising = (skyRaining(sky) && !wasRaining) ||
-                              (sky.rainProb >= 40 && sky.rainProb >= prevRainProb + 15);
-            if (rainRising && !asleep && !focusing) {
-                petTrigger(&pet, kClipGlance, millis());
-                Serial.printf("[sky] rain chance %d%% -> glance\n", sky.rainProb);
-            }
-            dirty = true;
-        }
-        if (clockSynced) {
-            adoptClock("ntp");
-            dirty = true;
-        }
     }
 
     if (dirty) drawScene(pf);

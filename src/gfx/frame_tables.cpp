@@ -11,4 +11,5 @@ const ClipMeta kClips[kClipCount] = {
     {kPlayJpgData, kPlayJpgOffsets, 52, 12, false},
     {kStretchJpgData, kStretchJpgOffsets, 71, 12, false},
     {kGlanceJpgData, kGlanceJpgOffsets, 69, 12, false},
+    {kQuakeJpgData, kQuakeJpgOffsets, 48, 12, false},
 };

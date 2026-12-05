@@ -38,5 +38,10 @@
     "count": 69,
     "fps": 12,
     "loop": false
+  },
+  "quake": {
+    "count": 48,
+    "fps": 12,
+    "loop": false
   }
 }

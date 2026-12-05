@@ -3,14 +3,20 @@
 #include <JPEGDEC.h>
 #include <M5Dial.h>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "gfx/sprites.h"
 
 namespace {
 
+constexpr int kOccMinX = 46;
+constexpr int kOccMinY = 56;
+constexpr int kOccDiffThresh = 55;
+
 JPEGDEC jpeg;
 uint16_t* jpegDest = nullptr;
+uint8_t windowOccluded[kWinW * kWinH];
 
 int drawJpegMcu(JPEGDRAW* draw) {
     if (!jpegDest) return 0;
@@ -49,51 +55,122 @@ int skyDisc(const Sky& sky) {
     return 0;
 }
 
-bool inWindow(int x, int y) {
+inline int rgb565DiffL1(uint16_t a, uint16_t b) {
+    int dr = std::abs(static_cast<int>((a >> 11) & 31) - static_cast<int>((b >> 11) & 31)) << 3;
+    int dg = std::abs(static_cast<int>((a >> 5) & 63) - static_cast<int>((b >> 5) & 63)) << 2;
+    int db = std::abs(static_cast<int>(a & 31) - static_cast<int>(b & 31)) << 3;
+    return dr + dg + db;
+}
+
+void compositeWindowBehindCat(LGFX_Sprite& canvas, int disc) {
+    uint16_t* fb = static_cast<uint16_t*>(canvas.getBuffer());
+    const uint16_t* win = kWindows[disc];
+    std::memset(windowOccluded, 0, sizeof(windowOccluded));
+
+    // Pass 1: mark porthole pixels occluded by the cat's ears/head in the lower-right overlap zone.
+    const int minWx = (kOccMinX > kWinX) ? (kOccMinX - kWinX) : 0;
+    const int minWy = (kOccMinY > kWinY) ? (kOccMinY - kWinY) : 0;
+    for (int wy = minWy; wy < kWinH; ++wy) {
+        const int sy = kWinY + wy;
+        const uint16_t* fbRow = fb + sy * kRoomW;
+        const int rowOff = wy * kWinW;
+        for (int wx = minWx; wx < kWinW; ++wx) {
+            const int idx = rowOff + wx;
+            if (win[idx] == kCatKey) continue;
+            uint16_t cur = __builtin_bswap16(fbRow[kWinX + wx]);
+            if (rgb565DiffL1(cur, kWindowBase[idx]) > kOccDiffThresh) {
+                windowOccluded[idx] = 1;
+            }
+        }
+    }
+
+    // Pass 2: fill isolated 1-pixel holes inside the cat's ear outline.
+    for (int wy = minWy + 1; wy < kWinH - 1; ++wy) {
+        const int rowOff = wy * kWinW;
+        for (int wx = minWx + 1; wx < kWinW - 1; ++wx) {
+            const int idx = rowOff + wx;
+            if (windowOccluded[idx] || win[idx] == kCatKey) continue;
+            int nb = windowOccluded[idx - 1] + windowOccluded[idx + 1] +
+                     windowOccluded[idx - kWinW] + windowOccluded[idx + kWinW];
+            if (nb >= 3) windowOccluded[idx] = 2;
+        }
+    }
+
+    // Pass 3: write sky porthole pixels only where the cat does not occlude the glass.
+    for (int wy = 0; wy < kWinH; ++wy) {
+        uint16_t* fbRow = fb + (kWinY + wy) * kRoomW + kWinX;
+        const int rowOff = wy * kWinW;
+        for (int wx = 0; wx < kWinW; ++wx) {
+            const int idx = rowOff + wx;
+            uint16_t wpx = win[idx];
+            if (wpx == kCatKey || windowOccluded[idx]) continue;
+            fbRow[wx] = __builtin_bswap16(wpx);
+        }
+    }
+}
+
+bool inExposedWindow(int x, int y) {
+    if (x < kWinX || x >= kWinX + kWinW || y < kWinY || y >= kWinY + kWinH) return false;
     int dx = x - kWinCx;
     int dy = y - kWinCy;
     int rx = kWinRx - 2;
     int ry = kWinRy - 2;
-    return (dx * dx) * (ry * ry) + (dy * dy) * (rx * rx) <= (rx * rx) * (ry * ry);
+    if ((dx * dx) * (ry * ry) + (dy * dy) * (rx * rx) > (rx * rx) * (ry * ry)) return false;
+    int idx = (y - kWinY) * kWinW + (x - kWinX);
+    return windowOccluded[idx] == 0;
+}
+
+void putWindowPixel(uint16_t* fb, int x, int y, uint16_t colorBe) {
+    if (inExposedWindow(x, y)) {
+        fb[y * kRoomW + x] = colorBe;
+    }
 }
 
 void drawWeatherParticles(LGFX_Sprite& canvas, int disc, bool thunder, uint32_t nowMs) {
-    canvas.setClipRect(kWinX, kWinY, kWinW, kWinH);
+    uint16_t* fb = static_cast<uint16_t*>(canvas.getBuffer());
     float t = nowMs * 0.001f;
 
     if (disc == 2) {  // rain
+        const uint16_t rainBe = __builtin_bswap16(0xBEDF);
         for (int i = 0; i < 16; ++i) {
             int speed = 70 + (i % 4) * 18;
             int len = 6 + (i % 3) * 3;
-            int y = kWinY + (static_cast<int>(i * 29 + t * speed) % (kWinH + 12)) - 6;
-            int x = kWinX + ((i * 19 + 4000 - static_cast<int>(t * speed * 0.28f)) % kWinW);
-            int x2 = x - len / 3;
-            int y2 = y + len;
-            if (inWindow(x, y) && inWindow(x2, y2)) {
-                canvas.drawLine(x, y, x2, y2, 0xBEDF);
+            int y0 = kWinY + (static_cast<int>(i * 29 + t * speed) % (kWinH + 12)) - 6;
+            int x0 = kWinX + ((i * 19 + 4000 - static_cast<int>(t * speed * 0.28f)) % kWinW);
+            for (int step = 0; step <= len; ++step) {
+                int px = x0 - (step / 3);
+                int py = y0 + step;
+                putWindowPixel(fb, px, py, rainBe);
             }
         }
         if (thunder) {
             uint32_t cycle = nowMs % 4200UL;
             if (cycle < 90UL || (cycle >= 150UL && cycle < 210UL)) {
-                canvas.fillEllipse(kWinCx, kWinCy, kWinRx - 3, kWinRy - 3, 0xDFDF);
+                const uint16_t flashBe = __builtin_bswap16(0xDFDF);
+                for (int wy = 0; wy < kWinH; ++wy) {
+                    int sy = kWinY + wy;
+                    for (int wx = 0; wx < kWinW; ++wx) {
+                        putWindowPixel(fb, kWinX + wx, sy, flashBe);
+                    }
+                }
             }
         }
     } else if (disc == 3) {  // snow
+        const uint16_t snowBe = __builtin_bswap16(TFT_WHITE);
         for (int i = 0; i < 16; ++i) {
             int speed = 14 + (i % 4) * 5;
             int y = kWinY + (static_cast<int>(i * 17 + t * speed) % (kWinH + 8)) - 4;
             int sway = static_cast<int>(sinf(t * 1.4f + i * 0.9f) * 5.0f);
             int x = kWinX + ((i * 23 + sway + kWinW) % kWinW);
-            if (inWindow(x, y)) {
-                if (i % 3 == 0) {
-                    canvas.fillCircle(x, y, 1, TFT_WHITE);
-                } else {
-                    canvas.drawPixel(x, y, TFT_WHITE);
-                }
+            putWindowPixel(fb, x, y, snowBe);
+            if (i % 3 == 0) {
+                putWindowPixel(fb, x + 1, y, snowBe);
+                putWindowPixel(fb, x, y + 1, snowBe);
+                putWindowPixel(fb, x + 1, y + 1, snowBe);
             }
         }
     } else if (disc == 5) {  // night twinkling stars
+        const uint16_t starBe = __builtin_bswap16(0xFFBC);
         static const int8_t kStars[6][2] = {
             {28, 24}, {40, 18}, {70, 24}, {76, 40}, {30, 44}, {64, 48},
         };
@@ -101,14 +178,13 @@ void drawWeatherParticles(LGFX_Sprite& canvas, int disc, bool thunder, uint32_t 
             if (sinf(t * 2.2f + i * 1.1f) > 0.1f) {
                 int x = kStars[i][0];
                 int y = kStars[i][1];
-                if (inWindow(x, y)) {
-                    canvas.fillRect(x, y, 2, 2, 0xFFBC);
-                }
+                putWindowPixel(fb, x, y, starBe);
+                putWindowPixel(fb, x + 1, y, starBe);
+                putWindowPixel(fb, x, y + 1, starBe);
+                putWindowPixel(fb, x + 1, y + 1, starBe);
             }
         }
     }
-
-    canvas.clearClipRect();
 }
 
 void drawSleepZzz(LGFX_Sprite& canvas, uint32_t nowMs) {
@@ -137,7 +213,6 @@ const char* skySeasonName(int month, float lat) {
 }
 
 float skyMoonPhase(int year, int month, int day) {
-    // Days since known new moon 2000-01-06 18:14 UTC (JD 2451550.26).
     int a = (14 - month) / 12;
     int y = year + 4800 - a;
     int m = month + 12 * a - 3;
@@ -147,6 +222,17 @@ float skyMoonPhase(int year, int month, int day) {
     double frac = cycles - floor(cycles);
     if (frac < 0.0) frac += 1.0;
     return static_cast<float>(frac);
+}
+
+const char* skySummary(const Sky& sky) {
+    if (skyThunder(sky)) return "Thunderstorm";
+    if (skySnowing(sky)) return "Snow";
+    if (skyRaining(sky)) return "Rain";
+    int disc = skyDisc(sky);
+    if (disc == 5) return "Night";
+    if (disc == 4) return "Golden hour";
+    if (disc == 1) return "Cloudy";
+    return sky.known ? "Clear" : "Updating";
 }
 
 void sceneDraw(LGFX_Sprite& canvas, const Sky& sky, ClipId clip, uint16_t frame, bool asleep) {
@@ -168,13 +254,10 @@ void sceneDraw(LGFX_Sprite& canvas, const Sky& sky, ClipId clip, uint16_t frame,
     }
     jpegDest = nullptr;
 
-    canvas.setSwapBytes(true);
-    canvas.pushImage(kWinX, kWinY, kWinW, kWinH, kWindows[disc], kCatKey);
-    canvas.setSwapBytes(false);
-
+    compositeWindowBehindCat(canvas, disc);
     drawWeatherParticles(canvas, disc, skyThunder(sky), nowMs);
 
-    if (asleep) {
+    if (asleep || clip == kClipSleep) {
         drawSleepZzz(canvas, nowMs);
     }
 }
